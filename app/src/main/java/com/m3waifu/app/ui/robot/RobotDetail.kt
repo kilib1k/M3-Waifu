@@ -1776,20 +1776,22 @@ private fun RobotActionButtons(
                     onClick = onEdit,
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Редактировать", maxLines = 1)
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Редактировать", maxLines = 1, softWrap = false)
                 }
             }
             OutlinedButton(
                 onClick = onClone,
                 modifier = Modifier.weight(1f).height(48.dp),
                 shape = RoundedCornerShape(18.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
             ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Клонировать", maxLines = 1)
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Клонировать", maxLines = 1, softWrap = false)
             }
         }
         Button(
