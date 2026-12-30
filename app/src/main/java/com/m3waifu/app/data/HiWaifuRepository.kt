@@ -776,9 +776,15 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
      * the server returns 15 per page and an empty list past the last page.
      */
     suspend fun robotComments(robotId: Long, page: Int, order: Int = 1): List<RobotComment> {
-        val resp = api.get(
-            "/client/robot/comments",
-            mapOf("robot_id" to robotId, "page" to page, "order" to order),
+        // The POST endpoint is the one the current clients use: unlike the legacy GET
+        // `/client/robot/comments`, it returns freshly posted comments as well.
+        val resp = api.post(
+            "/client/robot/comment/list",
+            mapOf(
+                "robot_id" to JsonPrimitive(robotId),
+                "page" to JsonPrimitive(page),
+                "order" to JsonPrimitive(order),
+            ),
         )
         return decodeOrThrow(resp) { decodeCommentList(it) }
     }
