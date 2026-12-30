@@ -44,6 +44,7 @@ import com.m3waifu.app.ui.chats.ChatsScreen
 import com.m3waifu.app.ui.create.CreateRobotScreen
 import com.m3waifu.app.ui.home.HomeScreen
 import com.m3waifu.app.ui.profile.ProfileScreen
+import com.m3waifu.app.ui.profile.UserProfileScreen
 import com.m3waifu.app.ui.robot.RobotDetailScreen
 import com.m3waifu.app.ui.search.SearchScreen
 import com.m3waifu.app.ui.theme.M3WaifuTheme
@@ -83,8 +84,30 @@ fun M3WaifuRoot(container: AppContainer) {
                             contentLang = contentLang,
                             onOpenRobot = { robotId -> navController.navigate("robot/$robotId") },
                             onCreateRobot = { navController.navigate("create") },
+                            onOpenProfile = { userId ->
+                                if (userId > 0L) navController.navigate("user/$userId")
+                            },
                             onOpenChat = { session ->
                                 navController.navigate("chat/${session.id}/${session.chat_id}")
+                            },
+                        )
+                    }
+                    composable(
+                        route = "user/{userId}",
+                        arguments = listOf(navArgument("userId") { type = NavType.LongType }),
+                    ) { entry ->
+                        val userId = entry.arguments?.getLong("userId") ?: 0L
+                        UserProfileScreen(
+                            userId = userId,
+                            currentUserId = currentUserId,
+                            onBack = { navController.popBackStack() },
+                            onOpenRobot = { robotId ->
+                                if (robotId > 0L) navController.navigate("robot/$robotId")
+                            },
+                            onOpenProfile = { otherId ->
+                                if (otherId > 0L && otherId != userId) {
+                                    navController.navigate("user/$otherId")
+                                }
                             },
                         )
                     }
@@ -102,6 +125,9 @@ fun M3WaifuRoot(container: AppContainer) {
                             },
                             onEdit = { navController.navigate("create?robotId=$robotId&clone=false") },
                             onClone = { navController.navigate("create?robotId=$robotId&clone=true") },
+                            onOpenProfile = { userId ->
+                                if (userId > 0L) navController.navigate("user/$userId")
+                            },
                             onDeleted = {
                                 // When the card was opened from a chat, leave that chat too:
                                 // the character no longer exists.
@@ -173,6 +199,7 @@ private fun MainScaffold(
     contentLang: String?,
     onOpenRobot: (Long) -> Unit,
     onCreateRobot: () -> Unit,
+    onOpenProfile: (Long) -> Unit,
     onOpenChat: (SessionListItem) -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -217,6 +244,7 @@ private fun MainScaffold(
                     appVm = appVm,
                     onOpenRobot = onOpenRobot,
                     onCreateRobot = onCreateRobot,
+                    onOpenProfile = onOpenProfile,
                 )
             }
         }

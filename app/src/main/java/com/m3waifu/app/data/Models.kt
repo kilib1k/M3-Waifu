@@ -4,8 +4,10 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 @Serializable
@@ -556,6 +558,91 @@ data class SceneTemplate(
 data class CategoryOption(
     val id: Int,
     val name: String,
+)
+
+/** Public profile info returned by `/Api/Follower/userInformation`. */
+@Serializable
+data class UserProfileInfo(
+    val user_id: Long = 0,
+    val username: String = "",
+    val avatar: String = "",
+    val author_note: String = "",
+    val follow_num: Int = 0,
+    val fans_num: Int = 0,
+    val robot_num: Int = 0,
+    val story_num: Int = 0,
+    val like_num: Int = 0,
+    val is_follow: JsonElement? = null,
+    val is_show_follows: JsonElement? = null,
+    val is_show_fans: JsonElement? = null,
+    val is_hiwaifu: JsonElement? = null,
+    val block_state: JsonElement? = null,
+) {
+    val followed: Boolean get() = is_follow.asFlag(false)
+    val showsFollows: Boolean get() = is_show_follows.asFlag(true)
+    val showsFans: Boolean get() = is_show_fans.asFlag(true)
+    val blocked: Boolean get() = block_state.asFlag(false)
+}
+
+private fun JsonElement?.asFlag(default: Boolean): Boolean {
+    val p = this as? JsonPrimitive ?: return default
+    if (p === JsonNull) return default
+    if (p.isString) {
+        val s = p.content.trim()
+        return when (s.lowercase()) {
+            "1", "true", "yes" -> true
+            "0", "false", "no", "" -> false
+            else -> default
+        }
+    }
+    return p.booleanOrNull ?: p.contentOrNull?.toIntOrNull()?.let { it != 0 } ?: default
+}
+
+/** Counters for the logged-in account returned by `/Api/Follower/count`. */
+@Serializable
+data class FollowerCount(
+    val follower_count: Int = 0,
+    val attention_count: Int = 0,
+    val block_count: Int = 0,
+    val robot_comment_count: Int = 0,
+    val collect_count: Int = 0,
+    val robot_count: Int = 0,
+    val story_book_count: Int = 0,
+)
+
+/** One row of a followers/following list (`/Api/Follower/attentions|followers`). */
+@Serializable
+data class FollowUser(
+    val user_id: Long = 0,
+    val name: String = "",
+    val avatar: String = "",
+    val gender: Int = 0,
+    val id: Long = 0,
+    val author_note: String? = null,
+)
+
+/** Cursor-paginated followers/following list. */
+data class FollowListPage(
+    val items: List<FollowUser>,
+    val nextCursor: Long?,
+    val hasMore: Boolean,
+)
+
+/** Robot attached to a comment in the current user's comments list. */
+@Serializable
+data class UserCommentRobot(
+    val robot_name: String = "",
+    val avatar: String = "",
+)
+
+/** A comment written by the current user, as returned by `/client/robot/user-comments`. */
+@Serializable
+data class UserCommentItem(
+    val id: Long = 0,
+    val robot_id: Long = 0,
+    val content: String = "",
+    val status: Int = 1,
+    val robot: UserCommentRobot? = null,
 )
 
 /** Result of a paginated list request. */

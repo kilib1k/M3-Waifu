@@ -527,24 +527,188 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
 
     // ------------------------------------------------------------ profile: my bots & favorites
 
+    private fun decodeRobotPage(el: JsonElement, page: Int, limit: Int): PagedResult<RobotCard> {
+        val obj = el as? JsonObject
+        val arr = when {
+            obj != null -> (obj["data"] ?: obj["list"]) as? JsonArray ?: JsonArray(emptyList())
+            el is JsonArray -> el
+            else -> JsonArray(emptyList())
+        }
+        val items = api.json.decodeFromJsonElement(ListSerializer(RobotCard.serializer()), arr)
+        val lastPage = obj?.get("last_page").asInt() ?: page
+        val current = obj?.get("current_page").asInt() ?: page
+        val total = obj?.get("total").asInt() ?: items.size
+        val hasMore = items.isNotEmpty() && if (lastPage > 0) current < lastPage else items.size >= limit
+        return PagedResult(items = items, page = page, hasMore = hasMore, total = total)
+    }
+
     suspend fun myRobots(page: Int, limit: Int = 20): PagedResult<RobotCard> {
         val resp = api.legacy(
             "/Api/v1.0/Robots/userRobots",
             mapOf("page" to JsonPrimitive(page), "limit" to JsonPrimitive(limit)),
         )
+        return decodeOrThrow(resp) { decodeRobotPage(it, page, limit) }
+    }
+
+    /** Public robots of any user (works for the logged-in user too). */
+    suspend fun otherUserRobots(userId: Long, page: Int, limit: Int = 20): PagedResult<RobotCard> {
+        val resp = api.legacy(
+            "/Api/v1.0/Robots/otherUserRobots",
+            mapOf(
+                "find_user_id" to JsonPrimitive(userId),
+                "page" to JsonPrimitive(page),
+                "limit" to JsonPrimitive(limit),
+            ),
+        )
+        return decodeOrThrow(resp) { decodeRobotPage(it, page, limit) }
+    }
+
+    // ------------------------------------------------------------ public profiles, followers, follow
+
+    /** Public profile data of [userId] (`/Api/Follower/userInformation`). */
+    suspend fun userProfileInfo(userId: Long): UserProfileInfo {
+        if (userId <= 0L) throw ApiException(400, "Пользователь не найден")
+        val resp = api.legacy(
+            "/Api/Follower/userInformation",
+            mapOf("find_user_id" to JsonPrimitive(userId)),
+        )
+        if (!resp.isSuccess) {
+            if (resp.isAuthError) _authExpired.tryEmit(Unit)
+            if (resp.isAuthError) throw ApiException(resp.status, errorText(resp))
+            // Missing users come back as legacy status 0 with `msg: "success"`.
+            if (resp.status == 0 && (resp.message.isBlank() || resp.message.equals("success", ignoreCase = true))) {
+                throw ApiException(404, "Пользователь не найден")
+            }
+            throw ApiException(resp.status, errorText(resp))
+        }
+        val data = resp.data
+        if (data == null || data is JsonNull) throw ApiException(404, "Пользователь не найден")
+        return runCatching {
+            api.json.decodeFromJsonElement(UserProfileInfo.serializer(), data)
+        }.getOrElse {
+            throw ApiException(500, "Не удалось разобрать профиль пользователя")
+        }
+    }
+
+    /** Counters of the current account (`/Api/Follower/count`). */
+    suspend fun selfCounts(): FollowerCount {
+        val resp = api.legacy("/Api/Follower/count")
+        return decodeOrThrow(resp) { api.json.decodeFromJsonElement(FollowerCount.serializer(), it) }
+    }
+
+    private fun decodeFollowPage(resp: ApiResponse, limit: Int): FollowListPage {
         return decodeOrThrow(resp) { el ->
-            val obj = el as? JsonObject
-            val arr = when {
-                obj != null -> (obj["data"] ?: obj["list"]) as? JsonArray ?: JsonArray(emptyList())
-                el is JsonArray -> el
+            val arr = when (el) {
+                is JsonArray -> el
+                is JsonObject -> (el["data"] ?: el["list"] ?: el["items"]) as? JsonArray ?: JsonArray(emptyList())
                 else -> JsonArray(emptyList())
             }
-            val items = api.json.decodeFromJsonElement(ListSerializer(RobotCard.serializer()), arr)
-            val lastPage = obj?.get("last_page").asInt() ?: page
-            val current = obj?.get("current_page").asInt() ?: page
-            val total = obj?.get("total").asInt() ?: items.size
-            val hasMore = items.isNotEmpty() && if (lastPage > 0) current < lastPage else items.size >= limit
-            PagedResult(items = items, page = page, hasMore = hasMore, total = total)
+            val items = runCatching {
+                api.json.decodeFromJsonElement(ListSerializer(FollowUser.serializer()), arr)
+            }.getOrElse {
+                arr.mapNotNull { item ->
+                    runCatching { api.json.decodeFromJsonElement(FollowUser.serializer(), item) }.getOrNull()
+                }
+            }
+            val lastCursor = items.lastOrNull()?.id?.takeIf { it > 0L }
+            FollowListPage(
+                items = items,
+                nextCursor = lastCursor,
+                hasMore = items.size >= limit && lastCursor != null,
+            )
+        }
+    }
+
+    /**
+     * Followers (fans) list of [targetUserId]. On the server this endpoint is called
+     * `/Api/Follower/attentions`; pagination is cursor-based via `last_id` (row relation id).
+     */
+    suspend fun fanUsers(
+        targetUserId: Long,
+        page: Int = 1,
+        limit: Int = 15,
+        lastId: Long? = null,
+    ): FollowListPage {
+        val m = LinkedHashMap<String, JsonElement>()
+        if (targetUserId != store.uid) m["find_user_id"] = JsonPrimitive(targetUserId)
+        m["page"] = JsonPrimitive(page)
+        m["limit"] = JsonPrimitive(limit)
+        if (lastId != null && lastId > 0L) m["last_id"] = JsonPrimitive(lastId)
+        val resp = api.legacy("/Api/Follower/attentions", m)
+        return decodeFollowPage(resp, limit)
+    }
+
+    /**
+     * Following list of [targetUserId] (`/Api/Follower/followers`). Pagination is cursor-based
+     * via `last_id`; for another user the request also carries the current viewer id.
+     */
+    suspend fun followingList(
+        targetUserId: Long,
+        page: Int = 1,
+        limit: Int = 15,
+        lastId: Long? = null,
+    ): FollowListPage {
+        val m = LinkedHashMap<String, JsonElement>()
+        if (targetUserId != store.uid) m["find_user_id"] = JsonPrimitive(targetUserId)
+        if (store.uid > 0L) m["user_id"] = JsonPrimitive(store.uid)
+        m["page"] = JsonPrimitive(page)
+        m["limit"] = JsonPrimitive(limit)
+        if (lastId != null && lastId > 0L) m["last_id"] = JsonPrimitive(lastId)
+        val resp = api.legacy("/Api/Follower/followers", m)
+        return decodeFollowPage(resp, limit)
+    }
+
+    suspend fun followUser(userId: Long) {
+        if (userId <= 0L) throw ApiException(400, "Пользователь не найден")
+        val resp = api.legacy("/Api/Follower/follower", mapOf("follower_user_id" to JsonPrimitive(userId)))
+        if (!resp.isSuccess) {
+            if (resp.isAuthError) _authExpired.tryEmit(Unit)
+            val raw = resp.message
+            val friendly = when {
+                raw.contains("frequent operations", ignoreCase = true) ->
+                    "Слишком частые действия. Подождите немного и попробуйте снова."
+                resp.isAuthError -> "Сессия истекла. Войдите снова."
+                else -> errorText(resp)
+            }
+            throw ApiException(resp.status, friendly)
+        }
+    }
+
+    suspend fun unfollowUser(userId: Long) {
+        if (userId <= 0L) throw ApiException(400, "Пользователь не найден")
+        val resp = api.legacy("/Api/Follower/cancelFollower", mapOf("follower_user_id" to JsonPrimitive(userId)))
+        if (!resp.isSuccess) {
+            if (resp.isAuthError) _authExpired.tryEmit(Unit)
+            val raw = resp.message
+            val friendly = when {
+                raw.contains("frequent operations", ignoreCase = true) ->
+                    "Слишком частые действия. Подождите немного и попробуйте снова."
+                resp.isAuthError -> "Сессия истекла. Войдите снова."
+                else -> errorText(resp)
+            }
+            throw ApiException(resp.status, friendly)
+        }
+    }
+
+    /** Comments written by the current account (`/client/robot/user-comments`). */
+    suspend fun myComments(page: Int = 1, limit: Int = 15): List<UserCommentItem> {
+        val resp = api.get(
+            "/client/robot/user-comments",
+            mapOf("page" to page, "limit" to limit),
+        )
+        return decodeOrThrow(resp) { el ->
+            val arr = when (el) {
+                is JsonArray -> el
+                is JsonObject -> (el["data"] ?: el["list"] ?: el["items"]) as? JsonArray ?: JsonArray(emptyList())
+                else -> JsonArray(emptyList())
+            }
+            runCatching {
+                api.json.decodeFromJsonElement(ListSerializer(UserCommentItem.serializer()), arr)
+            }.getOrElse {
+                arr.mapNotNull { item ->
+                    runCatching { api.json.decodeFromJsonElement(UserCommentItem.serializer(), item) }.getOrNull()
+                }
+            }
         }
     }
 

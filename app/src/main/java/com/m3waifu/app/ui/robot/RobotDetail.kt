@@ -1,6 +1,7 @@
 package com.m3waifu.app.ui.robot
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -759,6 +760,7 @@ fun RobotDetailScreen(
     onOpenChat: (sessionId: Long, chatId: String) -> Unit,
     onEdit: () -> Unit,
     onClone: () -> Unit,
+    onOpenProfile: (Long) -> Unit = {},
     onDeleted: () -> Unit = onBack,
 ) {
     val vm: RobotDetailViewModel = rememberContainerVm(key = "robot_$robotId") {
@@ -866,6 +868,7 @@ fun RobotDetailScreen(
                         lorebookErrors = state.lorebookErrors,
                         onLoadLorebook = { vm.loadLorebook(it) },
                         onOpenComments = { vm.openComments() },
+                        onOpenProfile = onOpenProfile,
                         onCopyPrompt = copyPrompt,
                         openingChat = state.openingChat,
                         deleting = state.deleting,
@@ -884,6 +887,7 @@ fun RobotDetailScreen(
                         lorebookErrors = state.lorebookErrors,
                         onLoadLorebook = { vm.loadLorebook(it) },
                         onOpenComments = { vm.openComments() },
+                        onOpenProfile = onOpenProfile,
                         onCopyPrompt = copyPrompt,
                     )
                 }
@@ -984,6 +988,10 @@ fun RobotDetailScreen(
             state = state,
             onDismiss = { vm.closeComments() },
             onOrderChange = { vm.setCommentsOrder(it) },
+            onOpenProfile = { userId ->
+                vm.closeComments()
+                if (userId > 0L) onOpenProfile(userId)
+            },
             onRetry = { vm.retryComments() },
             onLoadMore = { vm.loadMoreComments() },
             onToggleReplies = { vm.toggleReplies(it) },
@@ -1013,6 +1021,7 @@ private fun DetailWideContent(
     lorebookErrors: Map<Long, String>,
     onLoadLorebook: (Long) -> Unit,
     onOpenComments: () -> Unit,
+    onOpenProfile: (Long) -> Unit,
     onCopyPrompt: (String) -> Unit,
     openingChat: Boolean,
     deleting: Boolean,
@@ -1050,6 +1059,7 @@ private fun DetailWideContent(
                     detail = detail,
                     isOwn = isOwn,
                     onOpenComments = onOpenComments,
+                    onOpenProfile = onOpenProfile,
                     twoRowStats = true,
                 )
             }
@@ -1083,6 +1093,7 @@ private fun DetailWideContent(
                 lorebookErrors = lorebookErrors,
                 onLoadLorebook = onLoadLorebook,
                 onOpenComments = onOpenComments,
+                onOpenProfile = onOpenProfile,
                 onCopyPrompt = onCopyPrompt,
                 sectionsOnly = true,
             )
@@ -1099,6 +1110,7 @@ private fun DetailContent(
     lorebookErrors: Map<Long, String>,
     onLoadLorebook: (Long) -> Unit,
     onOpenComments: () -> Unit,
+    onOpenProfile: (Long) -> Unit,
     onCopyPrompt: (String) -> Unit,
     heroHeight: Dp = 400.dp,
     sectionsOnly: Boolean = false,
@@ -1137,6 +1149,7 @@ private fun DetailContent(
                         detail = detail,
                         isOwn = isOwn,
                         onOpenComments = onOpenComments,
+                        onOpenProfile = onOpenProfile,
                     )
                 }
                 if (detail.robot_description.isNotBlank()) {
@@ -1581,6 +1594,7 @@ private fun DetailHeaderContent(
     detail: RobotDetail,
     isOwn: Boolean,
     onOpenComments: () -> Unit,
+    onOpenProfile: (Long) -> Unit,
     modifier: Modifier = Modifier,
     twoRowStats: Boolean = false,
 ) {
@@ -1717,16 +1731,24 @@ private fun DetailHeaderContent(
             }
         }
 
-        if (detail.user_name.isNotBlank() || detail.user_avatar.isNotBlank()) {
+        val authorId = detail.user_id
+        if (detail.user_name.isNotBlank() || detail.user_avatar.isNotBlank() || authorId > 0L) {
             Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(enabled = authorId > 0L) { onOpenProfile(authorId) }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Avatar(
                     url = detail.user_avatar,
-                    size = 32.dp,
+                    size = 34.dp,
                     fallbackIcon = Icons.Rounded.Person,
                 )
                 Spacer(Modifier.width(10.dp))
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
                         text = if (isOwn) "Автор · это вы" else "Автор",
                         style = MaterialTheme.typography.labelSmall,
@@ -1737,6 +1759,23 @@ private fun DetailHeaderContent(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (authorId > 0L) {
+                    Text(
+                        text = "Профиль",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        Icons.Rounded.ChevronRight,
+                        contentDescription = "Открыть профиль автора",
+                        tint = colors.primary,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -2112,6 +2151,7 @@ private fun CommentsSheet(
     state: RobotDetailUiState,
     onDismiss: () -> Unit,
     onOrderChange: (Int) -> Unit,
+    onOpenProfile: (Long) -> Unit,
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
     onToggleReplies: (Long) -> Unit,
@@ -2284,6 +2324,7 @@ private fun CommentsSheet(
                                     onToggleReplies = { onToggleReplies(comment.id) },
                                     onLoadMoreReplies = { onLoadMoreReplies(comment.id) },
                                     onRetryReplies = { onRetryReplies(comment.id) },
+                                    onOpenProfile = onOpenProfile,
                                     onReply = { onStartReply(comment.id, comment.id, 0L, comment.authorName) },
                                     onReplyToReply = { reply ->
                                         onStartReply(comment.id, reply.id, reply.user_id, reply.authorName)
@@ -2478,6 +2519,7 @@ private fun CommentCard(
     onToggleReplies: () -> Unit,
     onLoadMoreReplies: () -> Unit,
     onRetryReplies: () -> Unit,
+    onOpenProfile: (Long) -> Unit,
     onReply: () -> Unit,
     onReplyToReply: (RobotComment) -> Unit,
     onDelete: () -> Unit,
@@ -2485,6 +2527,7 @@ private fun CommentCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val isOwn = currentUserId > 0L && comment.user_id == currentUserId
+    val authorId = if (comment.user_id > 0L) comment.user_id else comment.userInfo?.user_id ?: 0L
     val deleting = comment.id in deletingIds
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -2492,7 +2535,13 @@ private fun CommentCard(
         color = colors.surfaceContainerLow,
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = authorId > 0L) { onOpenProfile(authorId) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Avatar(
                     url = comment.authorAvatar,
                     size = 34.dp,
@@ -2650,6 +2699,7 @@ private fun CommentCard(
                                     reply = reply,
                                     isOwn = currentUserId > 0L && reply.user_id == currentUserId,
                                     deleting = reply.id in deletingIds,
+                                    onOpenProfile = onOpenProfile,
                                     onReply = { onReplyToReply(reply) },
                                     onDelete = { onDeleteReply(reply) },
                                 )
@@ -2701,11 +2751,13 @@ private fun ReplyCard(
     reply: RobotComment,
     isOwn: Boolean,
     deleting: Boolean,
+    onOpenProfile: (Long) -> Unit,
     onReply: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val replyTargetName = reply.replyTargetName
+    val authorId = if (reply.user_id > 0L) reply.user_id else reply.userInfo?.user_id ?: 0L
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -2713,21 +2765,29 @@ private fun ReplyCard(
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Avatar(
-                    url = reply.authorAvatar,
-                    size = 26.dp,
-                    fallbackIcon = Icons.Rounded.Person,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = reply.authorName,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = authorId > 0L) { onOpenProfile(authorId) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Avatar(
+                        url = reply.authorAvatar,
+                        size = 26.dp,
+                        fallbackIcon = Icons.Rounded.Person,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = reply.authorName,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 val date = commentDateText(reply)
                 if (date.isNotBlank()) {
                     Spacer(Modifier.width(8.dp))

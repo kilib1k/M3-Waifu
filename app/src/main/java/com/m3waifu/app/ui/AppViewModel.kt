@@ -110,6 +110,7 @@ class AppViewModel(
                 val updated = _profile.value?.copy(
                     name = p.name,
                     avatar = p.avatar,
+                    author_note = p.author_note,
                     email = p.email,
                     vip = p.vip,
                     ad_free = p.ad_free,
@@ -215,6 +216,7 @@ class AppViewModel(
                     token = "",
                     name = base.name,
                     avatar = base.avatar,
+                    author_note = base.author_note,
                     email = base.email,
                     vip = base.vip,
                     ad_free = base.ad_free,

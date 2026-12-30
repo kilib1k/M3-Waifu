@@ -20,7 +20,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Logout
@@ -68,9 +70,9 @@ import com.m3waifu.app.data.HiWaifuRepository
 import com.m3waifu.app.data.RobotCard
 import com.m3waifu.app.ui.AppViewModel
 import com.m3waifu.app.ui.LANGUAGE_OPTIONS
-import com.m3waifu.app.ui.components.Avatar
 import com.m3waifu.app.ui.components.RobotRowItem
 import com.m3waifu.app.ui.components.SectionTitle
+import com.m3waifu.app.ui.components.formatCount
 import com.m3waifu.app.ui.languageLabel
 import com.m3waifu.app.ui.rememberContainerVm
 import kotlinx.coroutines.Job
@@ -170,6 +172,7 @@ fun ProfileScreen(
     appVm: AppViewModel,
     onOpenRobot: (Long) -> Unit = {},
     onCreateRobot: () -> Unit = {},
+    onOpenProfile: (Long) -> Unit = {},
 ) {
     val profile by appVm.profile.collectAsStateWithLifecycle()
     val coins by appVm.coins.collectAsStateWithLifecycle()
@@ -181,15 +184,24 @@ fun ProfileScreen(
     val snackbar = remember { SnackbarHostState() }
     var confirmLogout by remember { mutableStateOf(false) }
     var showLanguagePicker by remember { mutableStateOf(false) }
+    var followSheet by remember { mutableStateOf<FollowListKind?>(null) }
+    var commentsSheet by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
 
     val botsVm: ProfileBotsViewModel = rememberContainerVm(key = "profile_bots") { ProfileBotsViewModel(it.repo) }
     val bots by botsVm.state.collectAsStateWithLifecycle()
+    val overviewVm: ProfileOverviewViewModel = rememberContainerVm(key = "profile_overview") {
+        ProfileOverviewViewModel(it.repo)
+    }
+    val overview by overviewVm.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         appVm.refreshCoins()
         appVm.refreshProfile()
         botsVm.refresh()
+    }
+    LaunchedEffect(profile?.user_id) {
+        overviewVm.refresh()
     }
     LaunchedEffect(message) {
         val msg = message
@@ -202,6 +214,46 @@ fun ProfileScreen(
 
     val systemLang = appVm.systemLang()
     val effectiveLang = if (langMode == 0) systemLang else langCode.ifBlank { systemLang }
+    val myUserId = profile?.user_id ?: 0L
+    val emailText = profile?.email.orEmpty().ifBlank {
+        when (profile?.login_type) {
+            "guest", "" -> "Гостевой аккаунт"
+            else -> "Аккаунт без email"
+        }
+    }
+    val headerSubtitle = buildString {
+        append(emailText)
+        if (myUserId > 0L) append(" · ID $myUserId")
+    }
+    val counts = overview.counts
+    val profileStats = listOf(
+        ProfileStat(
+            icon = Icons.Rounded.Person,
+            value = counts?.follower_count?.let { formatCount(it.toLong()) } ?: "—",
+            label = "Подписки",
+            onClick = if (myUserId > 0L) {
+                { followSheet = FollowListKind.FOLLOWING }
+            } else {
+                null
+            },
+        ),
+        ProfileStat(
+            icon = Icons.Rounded.Group,
+            value = counts?.attention_count?.let { formatCount(it.toLong()) } ?: "—",
+            label = "Подписчики",
+            onClick = if (myUserId > 0L) {
+                { followSheet = FollowListKind.FOLLOWERS }
+            } else {
+                null
+            },
+        ),
+        ProfileStat(
+            icon = Icons.Rounded.ChatBubble,
+            value = counts?.robot_comment_count?.let { formatCount(it.toLong()) } ?: "—",
+            label = "Комментарии",
+            onClick = { commentsSheet = true },
+        ),
+    )
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -220,59 +272,20 @@ fun ProfileScreen(
             Spacer(Modifier.height(12.dp))
 
             // ---- account card
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.extraLarge,
-                color = colors.surfaceContainerLow,
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Avatar(
-                        url = profile?.avatar,
-                        size = 64.dp,
-                        fallbackIcon = Icons.Rounded.Person,
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = profile?.name?.takeIf { it.isNotBlank() } ?: "Пользователь",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.onSurface,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val email = profile?.email.orEmpty()
-                            Text(
-                                text = email.ifBlank {
-                                    when (profile?.login_type) {
-                                        "guest", "" -> "Гостевой аккаунт"
-                                        else -> "Аккаунт без email"
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        if ((profile?.user_id ?: 0L) > 0L) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "ID ${profile?.user_id}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    IconButton(onClick = {
-                        appVm.refreshProfile()
-                        appVm.refreshCoins()
-                    }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Обновить профиль")
-                    }
-                }
-            }
+            ProfileHeaderCard(
+                name = profile?.name?.takeIf { it.isNotBlank() } ?: "Пользователь",
+                avatarUrl = profile?.avatar,
+                subtitle = headerSubtitle,
+                bio = profile?.author_note.orEmpty(),
+                stats = profileStats,
+                refreshing = overview.loading,
+                onRefresh = {
+                    appVm.refreshProfile()
+                    appVm.refreshCoins()
+                    botsVm.refresh()
+                    overviewVm.refresh()
+                },
+            )
 
             Spacer(Modifier.height(10.dp))
 
@@ -663,6 +676,29 @@ fun ProfileScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmLogout = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    val sheetKind = followSheet
+    if (sheetKind != null && myUserId > 0L) {
+        FollowListSheet(
+            kind = sheetKind,
+            targetUserId = myUserId,
+            onDismiss = { followSheet = null },
+            onOpenProfile = { id ->
+                followSheet = null
+                if (id > 0L) onOpenProfile(id)
+            },
+        )
+    }
+
+    if (commentsSheet) {
+        UserCommentsSheet(
+            onDismiss = { commentsSheet = false },
+            onOpenRobot = { robotId ->
+                commentsSheet = false
+                if (robotId > 0L) onOpenRobot(robotId)
             },
         )
     }
