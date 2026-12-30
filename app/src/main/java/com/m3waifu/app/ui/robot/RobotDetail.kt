@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -93,6 +96,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -838,26 +842,52 @@ fun RobotDetailScreen(
         )
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.surface),
     ) {
+        val wideLayout = maxWidth >= 760.dp
         val detail = state.detail
+        val copyPrompt: (String) -> Unit = { text ->
+            clipboard.setText(AnnotatedString(text))
+            scope.launch { snackbar.showSnackbar("Промпт скопирован") }
+        }
         when {
-            detail != null -> DetailContent(
-                detail = detail,
-                isOwn = currentUserId > 0L && detail.user_id == currentUserId,
-                lorebookDetails = state.lorebookDetails,
-                lorebookLoading = state.lorebookLoading,
-                lorebookErrors = state.lorebookErrors,
-                onLoadLorebook = { vm.loadLorebook(it) },
-                onOpenComments = { vm.openComments() },
-                onCopyPrompt = { text ->
-                    clipboard.setText(AnnotatedString(text))
-                    scope.launch { snackbar.showSnackbar("Промпт скопирован") }
-                },
-            )
+            detail != null -> {
+                val isOwn = currentUserId > 0L && detail.user_id == currentUserId
+                if (wideLayout) {
+                    DetailWideContent(
+                        detail = detail,
+                        isOwn = isOwn,
+                        paneWidth = (maxWidth * 0.36f).coerceIn(340.dp, 440.dp),
+                        lorebookDetails = state.lorebookDetails,
+                        lorebookLoading = state.lorebookLoading,
+                        lorebookErrors = state.lorebookErrors,
+                        onLoadLorebook = { vm.loadLorebook(it) },
+                        onOpenComments = { vm.openComments() },
+                        onCopyPrompt = copyPrompt,
+                        openingChat = state.openingChat,
+                        deleting = state.deleting,
+                        onEdit = onEdit,
+                        onClone = onClone,
+                        onOpenChat = { vm.openChat() },
+                        onDeleteRobot = { confirmDelete = true },
+                    )
+                } else {
+                    DetailContent(
+                        detail = detail,
+                        isOwn = isOwn,
+                        heroHeight = if (maxWidth >= 600.dp) 300.dp else 400.dp,
+                        lorebookDetails = state.lorebookDetails,
+                        lorebookLoading = state.lorebookLoading,
+                        lorebookErrors = state.lorebookErrors,
+                        onLoadLorebook = { vm.loadLorebook(it) },
+                        onOpenComments = { vm.openComments() },
+                        onCopyPrompt = copyPrompt,
+                    )
+                }
+            }
 
             state.loading -> LoadingBox(Modifier.fillMaxSize())
 
@@ -910,81 +940,40 @@ fun RobotDetailScreen(
                 }
             }
 
-            val isOwn = currentUserId > 0L && detail.user_id == currentUserId
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, colors.surface.copy(alpha = 0.92f), colors.surface),
-                        ),
+            if (!wideLayout) {
+                val isOwn = currentUserId > 0L && detail.user_id == currentUserId
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, colors.surface.copy(alpha = 0.92f), colors.surface),
+                            ),
+                        )
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    RobotActionButtons(
+                        isOwn = isOwn,
+                        openingChat = state.openingChat,
+                        deleting = state.deleting,
+                        onEdit = onEdit,
+                        onClone = onClone,
+                        onOpenChat = { vm.openChat() },
+                        onDeleteRobot = { confirmDelete = true },
+                        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
                     )
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (isOwn) {
-                            OutlinedButton(
-                                onClick = onEdit,
-                                modifier = Modifier.weight(1f).height(48.dp),
-                                shape = RoundedCornerShape(18.dp),
-                            ) {
-                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Редактировать", maxLines = 1)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = onClone,
-                            modifier = Modifier.weight(1f).height(48.dp),
-                            shape = RoundedCornerShape(18.dp),
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Клонировать", maxLines = 1)
-                        }
-                    }
-                    Button(
-                        onClick = { vm.openChat() },
-                        enabled = !state.openingChat,
-                        modifier = Modifier.fillMaxWidth().height(56.dp),
-                        shape = RoundedCornerShape(20.dp),
-                    ) {
-                        if (state.openingChat) {
-                            LoadingIndicator(modifier = Modifier.size(22.dp), color = colors.onPrimary)
-                            Spacer(Modifier.width(10.dp))
-                            Text("Открываю чат…", style = MaterialTheme.typography.titleMedium)
-                        } else {
-                            Icon(Icons.Rounded.ChatBubble, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text("Начать чат", style = MaterialTheme.typography.titleMedium)
-                        }
-                    }
-                    if (isOwn) {
-                        TextButton(
-                            onClick = { confirmDelete = true },
-                            enabled = !state.deleting,
-                            modifier = Modifier.fillMaxWidth().height(42.dp),
-                        ) {
-                            Icon(
-                                Icons.Rounded.Delete,
-                                contentDescription = null,
-                                tint = colors.error,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Удалить персонажа", color = colors.error)
-                        }
-                    }
                 }
             }
         }
 
         SnackbarHost(
             hostState = snackbar,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp, start = 8.dp, end = 8.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = if (wideLayout) 24.dp else 150.dp, start = 8.dp, end = 8.dp),
         )
     }
 
@@ -1014,7 +1003,93 @@ fun RobotDetailScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailWideContent(
+    detail: RobotDetail,
+    isOwn: Boolean,
+    paneWidth: Dp,
+    lorebookDetails: Map<Long, LorebookDetail>,
+    lorebookLoading: Set<Long>,
+    lorebookErrors: Map<Long, String>,
+    onLoadLorebook: (Long) -> Unit,
+    onOpenComments: () -> Unit,
+    onCopyPrompt: (String) -> Unit,
+    openingChat: Boolean,
+    deleting: Boolean,
+    onEdit: () -> Unit,
+    onClone: () -> Unit,
+    onOpenChat: () -> Unit,
+    onDeleteRobot: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .width(paneWidth)
+                .fillMaxHeight()
+                .background(colors.surface),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, top = 58.dp, bottom = 12.dp),
+            ) {
+                RobotHeroArt(
+                    detail = detail,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(230.dp)
+                        .clip(RoundedCornerShape(26.dp)),
+                    withFade = false,
+                )
+                Spacer(Modifier.height(14.dp))
+                DetailHeaderContent(
+                    detail = detail,
+                    isOwn = isOwn,
+                    onOpenComments = onOpenComments,
+                    twoRowStats = true,
+                )
+            }
+            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
+            RobotActionButtons(
+                isOwn = isOwn,
+                openingChat = openingChat,
+                deleting = deleting,
+                onEdit = onEdit,
+                onClone = onClone,
+                onOpenChat = onOpenChat,
+                onDeleteRobot = onDeleteRobot,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+        Box(
+            Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(colors.outlineVariant.copy(alpha = 0.55f)),
+        )
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+            DetailContent(
+                detail = detail,
+                isOwn = isOwn,
+                lorebookDetails = lorebookDetails,
+                lorebookLoading = lorebookLoading,
+                lorebookErrors = lorebookErrors,
+                onLoadLorebook = onLoadLorebook,
+                onOpenComments = onOpenComments,
+                onCopyPrompt = onCopyPrompt,
+                sectionsOnly = true,
+            )
+        }
+    }
+}
+
 @Composable
 private fun DetailContent(
     detail: RobotDetail,
@@ -1025,220 +1100,45 @@ private fun DetailContent(
     onLoadLorebook: (Long) -> Unit,
     onOpenComments: () -> Unit,
     onCopyPrompt: (String) -> Unit,
+    heroHeight: Dp = 400.dp,
+    sectionsOnly: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
-    val heroImage = detail.avatar.ifBlank { detail.background_image.orEmpty() }
     val promptText = detail.conversations.ifBlank { promptFromPreFields(detail) }
     val memoryCards = detail.attributes.filter { it.key.isNotBlank() || it.value.isNotBlank() }
     val otherLangs = detail.other_lang_versions.filter { it.hasContent }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 230.dp),
+        modifier = if (sectionsOnly) {
+            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+        } else {
+            Modifier.fillMaxSize()
+        },
+        contentPadding = PaddingValues(bottom = if (sectionsOnly) 24.dp else 230.dp),
     ) {
-        item(key = "hero") {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(400.dp),
-            ) {
-                if (heroImage.isNotBlank()) {
-                    AsyncImage(
-                        model = heroImage,
-                        contentDescription = detail.robot_name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Box(
-                        Modifier.fillMaxSize().background(colors.secondaryContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = colors.onSecondaryContainer,
-                            modifier = Modifier.size(96.dp),
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color(0x66000000),
-                                0.45f to Color.Transparent,
-                                0.8f to colors.surface.copy(alpha = 0.55f),
-                                1f to colors.surface,
-                            ),
-                        ),
+        if (!sectionsOnly) {
+            item(key = "hero") {
+                RobotHeroArt(
+                    detail = detail,
+                    modifier = Modifier.fillMaxWidth().height(heroHeight),
+                    withFade = true,
                 )
             }
         }
         item(key = "body") {
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                Text(
-                    text = detail.robot_name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = colors.onSurface,
-                )
-                if (detail.scene.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = plainPreview(detail.scene),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.onSurfaceVariant,
+            Column(
+                Modifier.padding(
+                    start = if (sectionsOnly) 24.dp else 16.dp,
+                    end = if (sectionsOnly) 24.dp else 16.dp,
+                    top = if (sectionsOnly) 58.dp else 0.dp,
+                ),
+            ) {
+                if (!sectionsOnly) {
+                    DetailHeaderContent(
+                        detail = detail,
+                        isOwn = isOwn,
+                        onOpenComments = onOpenComments,
                     )
                 }
-
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatPill(
-                        icon = Icons.Rounded.ChatBubble,
-                        value = formatCount(detail.chat_num),
-                        label = "чатов",
-                        modifier = Modifier.weight(1f),
-                    )
-                    StatPill(
-                        icon = Icons.Rounded.MusicNote,
-                        value = formatCount(detail.message_num),
-                        label = "сообщений",
-                        modifier = Modifier.weight(1f),
-                    )
-                    StatPill(
-                        icon = Icons.Rounded.Favorite,
-                        value = formatCount(detail.upvote_count.toLong()),
-                        label = "лайков",
-                        modifier = Modifier.weight(1f),
-                    )
-                    StatPill(
-                        icon = Icons.Rounded.Star,
-                        value = formatCount(detail.collect_count.toLong()),
-                        label = "в избранном",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                // ---- people's comments: open in a bottom sheet
-                Spacer(Modifier.height(12.dp))
-                Surface(
-                    onClick = onOpenComments,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    color = colors.surfaceContainerLow,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.primaryContainer,
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Rounded.Forum,
-                                    contentDescription = null,
-                                    tint = colors.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = if (detail.comment_count > 0) {
-                                    "Комментарии · ${formatCount(detail.comment_count.toLong())}"
-                                } else {
-                                    "Комментарии"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.onSurface,
-                            )
-                            Text(
-                                text = if (detail.comment_count > 0) "Посмотреть, что пишут люди"
-                                else "Пока никто не комментировал — можно заглянуть",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        Icon(
-                            Icons.Rounded.ChevronRight,
-                            contentDescription = "Открыть комментарии",
-                            tint = colors.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-
-                val chips = ArrayList<Pair<String, Boolean>>() // name to isCategory
-                detail.categories.forEach { c -> if (c.name.isNotBlank() && c.name != "all") chips.add(c.name to true) }
-                detail.tags.forEach { t -> if (t.name.isNotBlank()) chips.add(t.name to false) }
-                if (chips.isNotEmpty()) {
-                    Spacer(Modifier.height(14.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        chips.forEach { (name, isCategory) ->
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isCategory) colors.primaryContainer else colors.surfaceContainerHigh,
-                            ) {
-                                Text(
-                                    text = if (isCategory) name else "#$name",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isCategory) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (detail.user_name.isNotBlank() || detail.user_avatar.isNotBlank()) {
-                    Spacer(Modifier.height(16.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(
-                            url = detail.user_avatar,
-                            size = 32.dp,
-                            fallbackIcon = Icons.Rounded.Person,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = if (isOwn) "Автор · это вы" else "Автор",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                            Text(
-                                text = detail.user_name.ifBlank { "Неизвестный автор" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                            )
-                        }
-                    }
-                }
-
-                // ---- voice / music info
-                if (detail.voice_name.isNotBlank() || detail.voice_url.isNotBlank() || detail.musicTitle.isNotBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (detail.voice_name.isNotBlank()) {
-                            InfoLine(Icons.Rounded.RecordVoiceOver, "Голос: ${detail.voice_name}")
-                        }
-                        if (detail.musicTitle.isNotBlank()) {
-                            InfoLine(Icons.Rounded.MusicNote, "Фоновая музыка: ${detail.musicTitle}")
-                        }
-                    }
-                }
-
                 if (detail.robot_description.isNotBlank()) {
                     Spacer(Modifier.height(20.dp))
                     Text(
@@ -1630,6 +1530,304 @@ private fun DetailContent(
 }
 
 @Composable
+private fun RobotHeroArt(
+    detail: RobotDetail,
+    modifier: Modifier = Modifier,
+    withFade: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val heroImage = detail.avatar.ifBlank { detail.background_image.orEmpty() }
+    Box(modifier) {
+        if (heroImage.isNotBlank()) {
+            AsyncImage(
+                model = heroImage,
+                contentDescription = detail.robot_name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(
+                Modifier.fillMaxSize().background(colors.secondaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Person,
+                    contentDescription = null,
+                    tint = colors.onSecondaryContainer,
+                    modifier = Modifier.size(96.dp),
+                )
+            }
+        }
+        if (withFade) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color(0x66000000),
+                            0.45f to Color.Transparent,
+                            0.8f to colors.surface.copy(alpha = 0.55f),
+                            1f to colors.surface,
+                        ),
+                    ),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailHeaderContent(
+    detail: RobotDetail,
+    isOwn: Boolean,
+    onOpenComments: () -> Unit,
+    modifier: Modifier = Modifier,
+    twoRowStats: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(modifier) {
+        Text(
+            text = detail.robot_name,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.ExtraBold,
+            color = colors.onSurface,
+        )
+        if (detail.scene.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = plainPreview(detail.scene),
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.onSurfaceVariant,
+            )
+        }
+
+        val stats = listOf(
+            Triple(Icons.Rounded.ChatBubble, formatCount(detail.chat_num), "чатов"),
+            Triple(Icons.Rounded.MusicNote, formatCount(detail.message_num), "сообщений"),
+            Triple(Icons.Rounded.Favorite, formatCount(detail.upvote_count.toLong()), "лайков"),
+            Triple(Icons.Rounded.Star, formatCount(detail.collect_count.toLong()), "в избранном"),
+        )
+        Spacer(Modifier.height(14.dp))
+        if (twoRowStats) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                stats.chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { (icon, value, label) ->
+                            StatPill(
+                                icon = icon,
+                                value = value,
+                                label = label,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                stats.forEach { (icon, value, label) ->
+                    StatPill(
+                        icon = icon,
+                        value = value,
+                        label = label,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        // ---- people's comments: open in a bottom sheet
+        Spacer(Modifier.height(12.dp))
+        Surface(
+            onClick = onOpenComments,
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            color = colors.surfaceContainerLow,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.primaryContainer,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Forum,
+                            contentDescription = null,
+                            tint = colors.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = if (detail.comment_count > 0) {
+                            "Комментарии · ${formatCount(detail.comment_count.toLong())}"
+                        } else {
+                            "Комментарии"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = if (detail.comment_count > 0) "Посмотреть, что пишут люди"
+                        else "Пока никто не комментировал — можно заглянуть",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = "Открыть комментарии",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+
+        val chips = ArrayList<Pair<String, Boolean>>() // name to isCategory
+        detail.categories.forEach { c -> if (c.name.isNotBlank() && c.name != "all") chips.add(c.name to true) }
+        detail.tags.forEach { t -> if (t.name.isNotBlank()) chips.add(t.name to false) }
+        if (chips.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                chips.forEach { (name, isCategory) ->
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isCategory) colors.primaryContainer else colors.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = if (isCategory) name else "#$name",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (isCategory) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (detail.user_name.isNotBlank() || detail.user_avatar.isNotBlank()) {
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(
+                    url = detail.user_avatar,
+                    size = 32.dp,
+                    fallbackIcon = Icons.Rounded.Person,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = if (isOwn) "Автор · это вы" else "Автор",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    Text(
+                        text = detail.user_name.ifBlank { "Неизвестный автор" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                    )
+                }
+            }
+        }
+
+        // ---- voice / music info
+        if (detail.voice_name.isNotBlank() || detail.voice_url.isNotBlank() || detail.musicTitle.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (detail.voice_name.isNotBlank()) {
+                    InfoLine(Icons.Rounded.RecordVoiceOver, "Голос: ${detail.voice_name}")
+                }
+                if (detail.musicTitle.isNotBlank()) {
+                    InfoLine(Icons.Rounded.MusicNote, "Фоновая музыка: ${detail.musicTitle}")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RobotActionButtons(
+    isOwn: Boolean,
+    openingChat: Boolean,
+    deleting: Boolean,
+    onEdit: () -> Unit,
+    onClone: () -> Unit,
+    onOpenChat: () -> Unit,
+    onDeleteRobot: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isOwn) {
+                OutlinedButton(
+                    onClick = onEdit,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(18.dp),
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Редактировать", maxLines = 1)
+                }
+            }
+            OutlinedButton(
+                onClick = onClone,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Клонировать", maxLines = 1)
+            }
+        }
+        Button(
+            onClick = onOpenChat,
+            enabled = !openingChat,
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(20.dp),
+        ) {
+            if (openingChat) {
+                LoadingIndicator(modifier = Modifier.size(22.dp), color = colors.onPrimary)
+                Spacer(Modifier.width(10.dp))
+                Text("Открываю чат…", style = MaterialTheme.typography.titleMedium)
+            } else {
+                Icon(Icons.Rounded.ChatBubble, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Начать чат", style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        if (isOwn) {
+            TextButton(
+                onClick = onDeleteRobot,
+                enabled = !deleting,
+                modifier = Modifier.fillMaxWidth().height(42.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Delete,
+                    contentDescription = null,
+                    tint = colors.error,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Удалить персонажа", color = colors.error)
+            }
+        }
+    }
+}
+
+@Composable
 private fun LorebookCard(
     item: LorebookItem,
     detail: LorebookDetail?,
@@ -1973,10 +2171,15 @@ private fun CommentsSheet(
         sheetState = sheetState,
         containerColor = colors.surface,
     ) {
+        Box(
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.88f),
+            contentAlignment = Alignment.TopCenter,
+        ) {
         Column(
             modifier = Modifier
+                .widthIn(max = 840.dp)
                 .fillMaxWidth()
-                .fillMaxHeight(0.88f)
+                .fillMaxHeight()
                 .imePadding()
                 .padding(horizontal = 16.dp),
         ) {
@@ -2215,6 +2418,7 @@ private fun CommentsSheet(
                 )
             }
             Spacer(Modifier.height(8.dp))
+        }
         }
     }
 }
