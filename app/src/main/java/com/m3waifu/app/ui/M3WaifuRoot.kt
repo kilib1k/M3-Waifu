@@ -9,10 +9,12 @@ import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -44,6 +46,7 @@ import com.m3waifu.app.ui.chats.ChatsScreen
 import com.m3waifu.app.ui.create.CreateRobotScreen
 import com.m3waifu.app.ui.home.HomeScreen
 import com.m3waifu.app.ui.profile.ProfileScreen
+import com.m3waifu.app.ui.profile.SettingsScreen
 import com.m3waifu.app.ui.profile.UserProfileScreen
 import com.m3waifu.app.ui.robot.RobotDetailScreen
 import com.m3waifu.app.ui.search.SearchScreen
@@ -208,6 +211,7 @@ private fun MainScaffold(
         TabSpec("Поиск", Icons.Rounded.Search, Icons.Outlined.Search),
         TabSpec("Чаты", Icons.Rounded.Forum, Icons.Outlined.Forum),
         TabSpec("Профиль", Icons.Rounded.Person, Icons.Outlined.Person),
+        TabSpec("Настройки", Icons.Rounded.Settings, Icons.Outlined.Settings),
     )
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
@@ -240,12 +244,14 @@ private fun MainScaffold(
                     onExplore = { tab = 0 },
                 )
 
-                else -> ProfileScreen(
+                3 -> ProfileScreen(
                     appVm = appVm,
                     onOpenRobot = onOpenRobot,
                     onCreateRobot = onCreateRobot,
                     onOpenProfile = onOpenProfile,
                 )
+
+                else -> SettingsScreen(appVm = appVm)
             }
         }
     }
