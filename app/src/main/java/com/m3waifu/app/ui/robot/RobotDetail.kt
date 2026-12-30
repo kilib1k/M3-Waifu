@@ -163,6 +163,9 @@ data class RobotDetailUiState(
     val commentSendError: String? = null,
     /** Incremented after every successful send so the composer can clear its text field. */
     val commentSentTick: Int = 0,
+    // ---- deleting own comments
+    val commentDeleting: Set<Long> = emptySet(),
+    val commentDeleteError: String? = null,
 )
 
 /** The comment/reply the user is currently answering in the composer. */
@@ -343,6 +346,7 @@ class RobotDetailViewModel(
                 commentsOpen = false,
                 commentReplyTarget = null,
                 commentSendError = null,
+                commentDeleteError = null,
             )
         }
     }
@@ -375,6 +379,7 @@ class RobotDetailViewModel(
                 repliesErrors = emptyMap(),
                 commentReplyTarget = null,
                 commentSendError = null,
+                commentDeleteError = null,
             )
         }
         loadFirstCommentsPage()
@@ -503,6 +508,92 @@ class RobotDetailViewModel(
     fun clearCommentSendError() {
         if (_state.value.commentSendError != null) {
             _state.update { it.copy(commentSendError = null) }
+        }
+    }
+
+    fun clearCommentDeleteError() {
+        if (_state.value.commentDeleteError != null) {
+            _state.update { it.copy(commentDeleteError = null) }
+        }
+    }
+
+    /**
+     * Deletes the user's own comment. [rootCommentId] is `0` (or the comment id itself) for a
+     * top-level comment, and the parent top-level comment id for a reply.
+     */
+    fun deleteComment(commentId: Long, rootCommentId: Long = 0L) {
+        if (commentId <= 0L) return
+        if (commentId in _state.value.commentDeleting) return
+        val isReply = rootCommentId > 0L && rootCommentId != commentId
+        _state.update {
+            it.copy(
+                commentDeleting = it.commentDeleting + commentId,
+                commentDeleteError = null,
+            )
+        }
+        viewModelScope.launch {
+            val result = runCatching { repo.deleteRobotComment(commentId) }
+            result.fold(
+                onSuccess = {
+                    _state.update { cur ->
+                        if (!isReply) {
+                            val existed = cur.comments.any { it.id == commentId }
+                            cur.copy(
+                                commentDeleting = cur.commentDeleting - commentId,
+                                commentDeleteError = null,
+                                comments = cur.comments.filterNot { it.id == commentId },
+                                expandedReplies = cur.expandedReplies - commentId,
+                                replies = cur.replies - commentId,
+                                repliesLoading = cur.repliesLoading - commentId,
+                                repliesLoadingMore = cur.repliesLoadingMore - commentId,
+                                repliesHasMore = cur.repliesHasMore - commentId,
+                                repliesPage = cur.repliesPage - commentId,
+                                repliesErrors = cur.repliesErrors - commentId,
+                                commentReplyTarget = cur.commentReplyTarget?.takeUnless {
+                                    it.rootCommentId == commentId || it.targetCommentId == commentId
+                                },
+                                detail = if (existed) {
+                                    cur.detail?.let { d ->
+                                        d.copy(comment_count = (d.comment_count - 1).coerceAtLeast(0))
+                                    }
+                                } else {
+                                    cur.detail
+                                },
+                            )
+                        } else {
+                            val existing = cur.replies[rootCommentId].orEmpty()
+                            val existed = existing.any { it.id == commentId }
+                            cur.copy(
+                                commentDeleting = cur.commentDeleting - commentId,
+                                commentDeleteError = null,
+                                replies = cur.replies + (rootCommentId to existing.filterNot { it.id == commentId }),
+                                comments = if (existed) {
+                                    cur.comments.map { c ->
+                                        if (c.id == rootCommentId) {
+                                            c.copy(p_count = (c.p_count - 1).coerceAtLeast(0))
+                                        } else {
+                                            c
+                                        }
+                                    }
+                                } else {
+                                    cur.comments
+                                },
+                                commentReplyTarget = cur.commentReplyTarget?.takeUnless {
+                                    it.targetCommentId == commentId
+                                },
+                            )
+                        }
+                    }
+                },
+                onFailure = { e ->
+                    _state.update {
+                        it.copy(
+                            commentDeleting = it.commentDeleting - commentId,
+                            commentDeleteError = e.message ?: "Не удалось удалить комментарий",
+                        )
+                    }
+                },
+            )
         }
     }
 
@@ -900,6 +991,7 @@ fun RobotDetailScreen(
     if (state.commentsOpen) {
         CommentsSheet(
             commentCount = state.detail?.comment_count ?: 0,
+            currentUserId = currentUserId,
             state = state,
             onDismiss = { vm.closeComments() },
             onOrderChange = { vm.setCommentsOrder(it) },
@@ -909,6 +1001,10 @@ fun RobotDetailScreen(
             onLoadMoreReplies = { vm.loadMoreReplies(it) },
             onRetryReplies = { vm.retryReplies(it) },
             onSendComment = { vm.sendComment(it) },
+            onDeleteComment = { commentId, rootCommentId ->
+                vm.deleteComment(commentId, rootCommentId)
+            },
+            onClearDeleteError = { vm.clearCommentDeleteError() },
             onStartReply = { rootId, targetId, targetUserId, targetAuthor ->
                 vm.startReply(rootId, targetId, targetUserId, targetAuthor)
             },
@@ -1802,9 +1898,17 @@ private fun OtherLangTextField(label: String, text: String, markup: Boolean) {
 
 // ---------------------------------------------------------------- comments sheet
 
+private data class PendingCommentDelete(
+    val commentId: Long,
+    val rootCommentId: Long,
+    val isReply: Boolean,
+    val preview: String,
+)
+
 @Composable
 private fun CommentsSheet(
     commentCount: Int,
+    currentUserId: Long,
     state: RobotDetailUiState,
     onDismiss: () -> Unit,
     onOrderChange: (Int) -> Unit,
@@ -1814,6 +1918,8 @@ private fun CommentsSheet(
     onLoadMoreReplies: (Long) -> Unit,
     onRetryReplies: (Long) -> Unit,
     onSendComment: (String) -> Unit,
+    onDeleteComment: (commentId: Long, rootCommentId: Long) -> Unit,
+    onClearDeleteError: () -> Unit,
     onStartReply: (rootCommentId: Long, targetCommentId: Long, targetUserId: Long, targetAuthor: String) -> Unit,
     onCancelReply: () -> Unit,
     onClearSendError: () -> Unit,
@@ -1825,6 +1931,7 @@ private fun CommentsSheet(
     )
     val total = maxOf(commentCount, state.comments.size)
     var text by rememberSaveable { mutableStateOf("") }
+    var pendingDelete by remember { mutableStateOf<PendingCommentDelete?>(null) }
     val focusRequester = remember { FocusRequester() }
     val replyTarget = state.commentReplyTarget
     val canSend = text.isNotBlank() && !state.commentSending
@@ -1833,6 +1940,33 @@ private fun CommentsSheet(
     }
     LaunchedEffect(replyTarget) {
         if (replyTarget != null) runCatching { focusRequester.requestFocus() }
+    }
+    pendingDelete?.let { target ->
+        val preview = target.preview.trim().replace(Regex("\\s+"), " ").let {
+            if (it.length > 120) it.take(120).trimEnd() + "…" else it
+        }
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            icon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = colors.error) },
+            title = { Text(if (target.isReply) "Удалить ответ?" else "Удалить комментарий?") },
+            text = {
+                Text(
+                    if (preview.isBlank()) "Это действие нельзя отменить."
+                    else "«$preview»\n\nЭто действие нельзя отменить.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        onDeleteComment(target.commentId, target.rootCommentId)
+                    },
+                ) { Text("Удалить", color = colors.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Отмена") }
+            },
+        )
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1875,6 +2009,20 @@ private fun CommentsSheet(
                         shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
                         label = { Text(label) },
                     )
+                }
+            }
+            if (state.commentDeleteError != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = state.commentDeleteError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onClearDeleteError) { Text("Ок") }
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -1921,6 +2069,8 @@ private fun CommentsSheet(
                             ) { _, comment ->
                                 CommentCard(
                                     comment = comment,
+                                    currentUserId = currentUserId,
+                                    deletingIds = state.commentDeleting,
                                     expanded = comment.id in state.expandedReplies,
                                     replies = state.replies[comment.id],
                                     repliesLoadingMore = comment.id in state.repliesLoadingMore,
@@ -1932,6 +2082,22 @@ private fun CommentsSheet(
                                     onReply = { onStartReply(comment.id, comment.id, 0L, comment.authorName) },
                                     onReplyToReply = { reply ->
                                         onStartReply(comment.id, reply.id, reply.user_id, reply.authorName)
+                                    },
+                                    onDelete = {
+                                        pendingDelete = PendingCommentDelete(
+                                            commentId = comment.id,
+                                            rootCommentId = 0L,
+                                            isReply = false,
+                                            preview = comment.displayText,
+                                        )
+                                    },
+                                    onDeleteReply = { reply ->
+                                        pendingDelete = PendingCommentDelete(
+                                            commentId = reply.id,
+                                            rootCommentId = comment.id,
+                                            isReply = true,
+                                            preview = reply.displayText,
+                                        )
                                     },
                                 )
                             }
@@ -2096,6 +2262,8 @@ private fun CommentsFooter(
 @Composable
 private fun CommentCard(
     comment: RobotComment,
+    currentUserId: Long,
+    deletingIds: Set<Long>,
     expanded: Boolean,
     replies: List<RobotComment>?,
     repliesLoadingMore: Boolean,
@@ -2106,8 +2274,12 @@ private fun CommentCard(
     onRetryReplies: () -> Unit,
     onReply: () -> Unit,
     onReplyToReply: (RobotComment) -> Unit,
+    onDelete: () -> Unit,
+    onDeleteReply: (RobotComment) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val isOwn = currentUserId > 0L && comment.user_id == currentUserId
+    val deleting = comment.id in deletingIds
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -2210,6 +2382,25 @@ private fun CommentCard(
                     Spacer(Modifier.width(3.dp))
                     Text("Ответить", style = MaterialTheme.typography.labelMedium)
                 }
+                if (isOwn && comment.id > 0L) {
+                    Spacer(Modifier.width(2.dp))
+                    IconButton(
+                        onClick = onDelete,
+                        enabled = !deleting,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        if (deleting) {
+                            LoadingIndicator(modifier = Modifier.size(15.dp), color = colors.error)
+                        } else {
+                            Icon(
+                                Icons.Rounded.Delete,
+                                contentDescription = "Удалить комментарий",
+                                tint = colors.error,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
+                }
             }
             if (expanded) {
                 Spacer(Modifier.height(8.dp))
@@ -2249,7 +2440,13 @@ private fun CommentCard(
 
                         else -> {
                             replies.forEach { reply ->
-                                ReplyCard(reply = reply, onReply = { onReplyToReply(reply) })
+                                ReplyCard(
+                                    reply = reply,
+                                    isOwn = currentUserId > 0L && reply.user_id == currentUserId,
+                                    deleting = reply.id in deletingIds,
+                                    onReply = { onReplyToReply(reply) },
+                                    onDelete = { onDeleteReply(reply) },
+                                )
                             }
                             when {
                                 repliesLoadingMore -> Row(
@@ -2294,7 +2491,13 @@ private fun CommentCard(
 }
 
 @Composable
-private fun ReplyCard(reply: RobotComment, onReply: () -> Unit) {
+private fun ReplyCard(
+    reply: RobotComment,
+    isOwn: Boolean,
+    deleting: Boolean,
+    onReply: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val replyTargetName = reply.replyTargetName
     Surface(
@@ -2379,6 +2582,25 @@ private fun ReplyCard(reply: RobotComment, onReply: () -> Unit) {
                     )
                     Spacer(Modifier.width(3.dp))
                     Text("Ответить", style = MaterialTheme.typography.labelSmall)
+                }
+                if (isOwn && reply.id > 0L) {
+                    Spacer(Modifier.width(2.dp))
+                    IconButton(
+                        onClick = onDelete,
+                        enabled = !deleting,
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        if (deleting) {
+                            LoadingIndicator(modifier = Modifier.size(14.dp), color = colors.error)
+                        } else {
+                            Icon(
+                                Icons.Rounded.Delete,
+                                contentDescription = "Удалить ответ",
+                                tint = colors.error,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

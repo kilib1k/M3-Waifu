@@ -219,8 +219,7 @@ class ApiClient(private val store: SessionStore) {
 
     // ---------------------------------------------------------------- raw requests
 
-    suspend fun rawGet(path: String, params: Map<String, Any?> = emptyMap(), auth: AuthHeaders? = null): ApiResponse {
-        val l = System.currentTimeMillis()
+    private fun queryString(l: Long, params: Map<String, Any?>): String {
         val merged = LinkedHashMap<String, Any?>()
         merged["timestamp"] = l
         merged["group_scene"] = ""
@@ -228,18 +227,37 @@ class ApiClient(private val store: SessionStore) {
         merged["facility"] = "h5"
         merged["device_id"] = deviceId
         merged.putAll(params)
-        val qs = merged.entries
+        return merged.entries
             .filter { (_, v) -> v != null && v !is Iterable<*> && v !is Array<*> }
             .joinToString("&") { (k, v) ->
                 val s = v.toString()
                 if (s.isEmpty()) k else "$k=${encodeURIComponent(s)}"
             }
+    }
+
+    suspend fun rawGet(path: String, params: Map<String, Any?> = emptyMap(), auth: AuthHeaders? = null): ApiResponse {
+        val l = System.currentTimeMillis()
+        val qs = queryString(l, params)
         val rid = md5(qs + l + SECRET)
         val url = BASE + path + if (qs.isNotEmpty()) "?$qs" else ""
         val req = Request.Builder()
             .url(url)
             .headers(baseHeaders(l, rid).withAuth(auth).build())
             .get()
+            .build()
+        return execute(req)
+    }
+
+    /** Signed DELETE with query parameters, as used by `/client/robot/comment-delete`. */
+    suspend fun rawDeleteQuery(path: String, params: Map<String, Any?> = emptyMap(), auth: AuthHeaders? = null): ApiResponse {
+        val l = System.currentTimeMillis()
+        val qs = queryString(l, params)
+        val rid = md5(qs + l + SECRET)
+        val url = BASE + path + if (qs.isNotEmpty()) "?$qs" else ""
+        val req = Request.Builder()
+            .url(url)
+            .headers(baseHeaders(l, rid).withAuth(auth).build())
+            .delete()
             .build()
         return execute(req)
     }
@@ -339,6 +357,9 @@ class ApiClient(private val store: SessionStore) {
 
     suspend fun delete(path: String, data: Map<String, JsonElement> = emptyMap()): ApiResponse =
         withAuthRetry { rawDelete(path, data, it) }
+
+    suspend fun deleteQuery(path: String, params: Map<String, Any?> = emptyMap()): ApiResponse =
+        withAuthRetry { rawDeleteQuery(path, params, it) }
 
     suspend fun legacy(path: String, data: Map<String, JsonElement> = emptyMap()): ApiResponse =
         withAuthRetry { rawLegacy(path, data, it) }

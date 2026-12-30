@@ -837,6 +837,25 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
         }
     }
 
+    /** Deletes the current user's own robot comment or reply. */
+    suspend fun deleteRobotComment(commentId: Long) {
+        if (commentId <= 0L) throw ApiException(400, "Комментарий ещё не сохранён на сервере")
+        val resp = api.deleteQuery("/client/robot/comment-delete", mapOf("id" to commentId))
+        if (!resp.isSuccess) {
+            if (resp.isAuthError) _authExpired.tryEmit(Unit)
+            val raw = resp.message
+            val friendly = when {
+                raw.contains("not found", ignoreCase = true) || raw.contains("not exist", ignoreCase = true) ->
+                    "Комментарий уже удалён"
+                raw.contains("frequent operations", ignoreCase = true) ->
+                    "Слишком частые действия. Подождите немного и попробуйте снова."
+                resp.isAuthError -> "Сессия истекла. Войдите снова."
+                else -> errorText(resp)
+            }
+            throw ApiException(resp.status, friendly)
+        }
+    }
+
     // ------------------------------------------------------------ lorebooks
 
     suspend fun myLorebooks(page: Int = 1, pageSize: Int = 50): PagedResult<LorebookItem> {
