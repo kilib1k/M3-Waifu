@@ -37,7 +37,7 @@ internal object RobotDetailParser {
             comment_count = o.int("comment_count"),
             collect_count = o.int("collect_count"),
             is_collect = o.int("is_collect"),
-            is_upvote = o.int("is_upvote"),
+            is_upvote = userUpvoted(o, json),
             user_name = o.str("user_name"),
             user_avatar = o.str("user_avatar"),
             background_image = o.strOrNull("background_image"),
@@ -70,6 +70,18 @@ internal object RobotDetailParser {
             source_robots_id = o.elem("source_robots_id"),
             share_count = o.int("share_count"),
         )
+    }
+
+    /**
+     * Current user's like state. The legacy detail payload always carries a feature flag in
+     * top-level `is_upvote`, so the real per-user flag must come from `user_is_upvote` (or the
+     * nested `user.upvote` shape used by newer responses).
+     */
+    private fun userUpvoted(o: JsonObject, json: Json): Int {
+        if (o.raw("user_is_upvote") != null) return if (o.int("user_is_upvote") > 0) 1 else 0
+        val user = obj(o.raw("user"), json)
+        if (user != null && user.raw("upvote") != null) return if (user.int("upvote") > 0) 1 else 0
+        return 0
     }
 
     /** Accepts an object, or a JSON string that itself contains an object. */

@@ -744,6 +744,29 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
         return collected
     }
 
+    /**
+     * Likes a robot. The server only accepts a like once per account and reports the new
+     * total as `data.count` (it has no endpoint to remove a robot like).
+     */
+    suspend fun upvoteRobot(robotId: Long): Int {
+        if (robotId <= 0L) throw ApiException(400, "Персонаж не найден")
+        val resp = api.get("/client/robot/upvote", mapOf("robot_id" to robotId))
+        if (!resp.isSuccess) {
+            if (resp.isAuthError) _authExpired.tryEmit(Unit)
+            val raw = resp.message
+            val friendly = when {
+                raw.contains("You have liked", ignoreCase = true) ->
+                    "Вы уже поставили лайк этому персонажу"
+                raw.contains("frequent operations", ignoreCase = true) ->
+                    "Слишком частые действия. Подождите немного и попробуйте снова."
+                resp.isAuthError -> "Сессия истекла. Войдите снова."
+                else -> errorText(resp)
+            }
+            throw ApiException(resp.status, friendly)
+        }
+        return resp.data?.obj?.get("count").asInt() ?: 0
+    }
+
     // ------------------------------------------------------------ robot create / update / clone
 
     suspend fun categoryOptions(): List<CategoryOption> {
@@ -999,6 +1022,31 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
         return decodeOrThrow(resp) { el ->
             api.json.decodeFromJsonElement(RobotComment.serializer(), el)
         }
+    }
+
+    /**
+     * Toggles the current user's like on a robot comment or reply (the server flips the
+     * existing like on/off). Returns the authoritative state and updated counter.
+     */
+    suspend fun toggleCommentUpvote(commentId: Long): CommentLikeState {
+        if (commentId <= 0L) throw ApiException(400, "Комментарий ещё не сохранён на сервере")
+        val resp = api.get("/client/robot/comment-upvote", mapOf("comment_id" to commentId))
+        if (!resp.isSuccess) {
+            if (resp.isAuthError) _authExpired.tryEmit(Unit)
+            val raw = resp.message
+            val friendly = when {
+                raw.contains("frequent operations", ignoreCase = true) ->
+                    "Слишком частые действия. Подождите немного и попробуйте снова."
+                resp.isAuthError -> "Сессия истекла. Войдите снова."
+                else -> errorText(resp)
+            }
+            throw ApiException(resp.status, friendly)
+        }
+        val obj = resp.data?.obj
+        return CommentLikeState(
+            liked = (obj?.get("is_upvote").asInt() ?: 0) > 0,
+            count = obj?.get("upvote_count").asInt() ?: 0,
+        )
     }
 
     /** Deletes the current user's own robot comment or reply. */

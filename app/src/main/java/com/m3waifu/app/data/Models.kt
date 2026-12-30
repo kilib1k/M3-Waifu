@@ -176,6 +176,12 @@ data class RobotComment(
     val createdTimeSeconds: Long get() = created_time.asLong() ?: 0L
 }
 
+/** Authoritative like state returned by `/client/robot/comment-upvote`. */
+data class CommentLikeState(
+    val liked: Boolean,
+    val count: Int,
+)
+
 @Serializable
 data class SceneImage(
     val id: Long = 0,

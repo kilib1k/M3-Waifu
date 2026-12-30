@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
@@ -137,6 +138,7 @@ data class RobotDetailUiState(
     val openingChat: Boolean = false,
     val chatError: String? = null,
     val togglingCollect: Boolean = false,
+    val togglingUpvote: Boolean = false,
     val message: String? = null,
     /** Loaded lorebook contents keyed by lorebook id (loaded on demand). */
     val lorebookDetails: Map<Long, LorebookDetail> = emptyMap(),
@@ -171,6 +173,9 @@ data class RobotDetailUiState(
     // ---- deleting own comments
     val commentDeleting: Set<Long> = emptySet(),
     val commentDeleteError: String? = null,
+    // ---- liking comments and replies (toggles on/off)
+    val commentLiking: Set<Long> = emptySet(),
+    val commentLikeError: String? = null,
 )
 
 /** The comment/reply the user is currently answering in the composer. */
@@ -243,6 +248,53 @@ class RobotDetailViewModel(
                             togglingCollect = false,
                             detail = d,
                             message = e.message ?: "Не удалось изменить избранное",
+                        )
+                    }
+                }
+        }
+    }
+
+    /**
+     * Likes the robot. Hi Waifu only accepts a like once and has no API to remove a robot
+     * like, so an already-liked robot explains that instead of sending a doomed request.
+     */
+    fun toggleUpvote() {
+        val d = _state.value.detail ?: return
+        if (_state.value.togglingUpvote) return
+        if (d.is_upvote > 0) {
+            _state.update {
+                it.copy(message = "Лайк уже поставлен. Убрать лайк у персонажа в Hi Waifu нельзя.")
+            }
+            return
+        }
+        val optimistic = d.copy(
+            is_upvote = 1,
+            upvote_count = d.upvote_count + 1,
+        )
+        _state.update { it.copy(togglingUpvote = true, detail = optimistic) }
+        viewModelScope.launch {
+            runCatching { repo.upvoteRobot(robotId) }
+                .onSuccess { count ->
+                    _state.update { st ->
+                        val cur = st.detail
+                        if (cur == null) st.copy(togglingUpvote = false)
+                        else st.copy(
+                            togglingUpvote = false,
+                            detail = cur.copy(
+                                is_upvote = 1,
+                                upvote_count = if (count > 0) count else cur.upvote_count,
+                            ),
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    val msg = e.message ?: "Не удалось поставить лайк"
+                    val alreadyLiked = msg.contains("уже поставили", ignoreCase = true)
+                    _state.update { st ->
+                        st.copy(
+                            togglingUpvote = false,
+                            detail = if (alreadyLiked) d.copy(is_upvote = 1) else d,
+                            message = if (alreadyLiked) "Лайк уже был поставлен ранее." else msg,
                         )
                     }
                 }
@@ -352,6 +404,7 @@ class RobotDetailViewModel(
                 commentReplyTarget = null,
                 commentSendError = null,
                 commentDeleteError = null,
+                commentLikeError = null,
             )
         }
     }
@@ -385,6 +438,7 @@ class RobotDetailViewModel(
                 commentReplyTarget = null,
                 commentSendError = null,
                 commentDeleteError = null,
+                commentLikeError = null,
             )
         }
         loadFirstCommentsPage()
@@ -519,6 +573,90 @@ class RobotDetailViewModel(
     fun clearCommentDeleteError() {
         if (_state.value.commentDeleteError != null) {
             _state.update { it.copy(commentDeleteError = null) }
+        }
+    }
+
+    fun clearCommentLikeError() {
+        if (_state.value.commentLikeError != null) {
+            _state.update { it.copy(commentLikeError = null) }
+        }
+    }
+
+    /**
+     * Toggles the like on a top-level comment or a reply. [rootCommentId] is `0` (or the
+     * comment id itself) for a top-level comment and the parent comment id for a reply.
+     */
+    fun toggleCommentLike(commentId: Long, rootCommentId: Long = 0L) {
+        if (commentId <= 0L) return
+        val st = _state.value
+        if (commentId in st.commentLiking) return
+        val isReply = rootCommentId > 0L && rootCommentId != commentId
+        val current = if (isReply) {
+            st.replies[rootCommentId]?.firstOrNull { it.id == commentId }
+        } else {
+            st.comments.firstOrNull { it.id == commentId }
+        } ?: return
+        val wasLiked = current.is_upvote > 0
+        val optimistic = current.copy(
+            is_upvote = if (wasLiked) 0 else 1,
+            upvote_count = (current.upvote_count + if (wasLiked) -1 else 1).coerceAtLeast(0),
+        )
+        _state.update { cur ->
+            cur.copy(
+                commentLiking = cur.commentLiking + commentId,
+                commentLikeError = null,
+                comments = if (!isReply) {
+                    cur.comments.map { if (it.id == commentId) optimistic else it }
+                } else cur.comments,
+                replies = if (isReply) {
+                    val list = cur.replies[rootCommentId]
+                    if (list != null) {
+                        cur.replies + (rootCommentId to list.map { if (it.id == commentId) optimistic else it })
+                    } else cur.replies
+                } else cur.replies,
+            )
+        }
+        viewModelScope.launch {
+            runCatching { repo.toggleCommentUpvote(commentId) }
+                .onSuccess { res ->
+                    val updated = { c: RobotComment ->
+                        if (c.id == commentId) {
+                            c.copy(
+                                is_upvote = if (res.liked) 1 else 0,
+                                upvote_count = res.count,
+                            )
+                        } else c
+                    }
+                    _state.update { cur ->
+                        cur.copy(
+                            commentLiking = cur.commentLiking - commentId,
+                            commentLikeError = null,
+                            comments = if (!isReply) cur.comments.map(updated) else cur.comments,
+                            replies = if (isReply) {
+                                val list = cur.replies[rootCommentId]
+                                if (list != null) {
+                                    cur.replies + (rootCommentId to list.map(updated))
+                                } else cur.replies
+                            } else cur.replies,
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    val reverted = { c: RobotComment -> if (c.id == commentId) current else c }
+                    _state.update { cur ->
+                        cur.copy(
+                            commentLiking = cur.commentLiking - commentId,
+                            commentLikeError = e.message ?: "Не удалось изменить лайк",
+                            comments = if (!isReply) cur.comments.map(reverted) else cur.comments,
+                            replies = if (isReply) {
+                                val list = cur.replies[rootCommentId]
+                                if (list != null) {
+                                    cur.replies + (rootCommentId to list.map(reverted))
+                                } else cur.replies
+                            } else cur.replies,
+                        )
+                    }
+                }
         }
     }
 
@@ -870,6 +1008,9 @@ fun RobotDetailScreen(
                         onOpenComments = { vm.openComments() },
                         onOpenProfile = onOpenProfile,
                         onCopyPrompt = copyPrompt,
+                        upvoted = detail.is_upvote > 0,
+                        togglingUpvote = state.togglingUpvote,
+                        onToggleUpvote = { vm.toggleUpvote() },
                         openingChat = state.openingChat,
                         deleting = state.deleting,
                         onEdit = onEdit,
@@ -889,6 +1030,9 @@ fun RobotDetailScreen(
                         onOpenComments = { vm.openComments() },
                         onOpenProfile = onOpenProfile,
                         onCopyPrompt = copyPrompt,
+                        upvoted = detail.is_upvote > 0,
+                        togglingUpvote = state.togglingUpvote,
+                        onToggleUpvote = { vm.toggleUpvote() },
                     )
                 }
             }
@@ -1002,6 +1146,10 @@ fun RobotDetailScreen(
                 vm.deleteComment(commentId, rootCommentId)
             },
             onClearDeleteError = { vm.clearCommentDeleteError() },
+            onToggleCommentLike = { commentId, rootCommentId ->
+                vm.toggleCommentLike(commentId, rootCommentId)
+            },
+            onClearLikeError = { vm.clearCommentLikeError() },
             onStartReply = { rootId, targetId, targetUserId, targetAuthor ->
                 vm.startReply(rootId, targetId, targetUserId, targetAuthor)
             },
@@ -1023,6 +1171,9 @@ private fun DetailWideContent(
     onOpenComments: () -> Unit,
     onOpenProfile: (Long) -> Unit,
     onCopyPrompt: (String) -> Unit,
+    upvoted: Boolean,
+    togglingUpvote: Boolean,
+    onToggleUpvote: () -> Unit,
     openingChat: Boolean,
     deleting: Boolean,
     onEdit: () -> Unit,
@@ -1060,6 +1211,9 @@ private fun DetailWideContent(
                     isOwn = isOwn,
                     onOpenComments = onOpenComments,
                     onOpenProfile = onOpenProfile,
+                    upvoted = upvoted,
+                    togglingUpvote = togglingUpvote,
+                    onToggleUpvote = onToggleUpvote,
                     twoRowStats = true,
                 )
             }
@@ -1114,6 +1268,9 @@ private fun DetailContent(
     onCopyPrompt: (String) -> Unit,
     heroHeight: Dp = 400.dp,
     sectionsOnly: Boolean = false,
+    upvoted: Boolean = false,
+    togglingUpvote: Boolean = false,
+    onToggleUpvote: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val promptText = detail.conversations.ifBlank { promptFromPreFields(detail) }
@@ -1150,6 +1307,9 @@ private fun DetailContent(
                         isOwn = isOwn,
                         onOpenComments = onOpenComments,
                         onOpenProfile = onOpenProfile,
+                        upvoted = upvoted,
+                        togglingUpvote = togglingUpvote,
+                        onToggleUpvote = onToggleUpvote,
                     )
                 }
                 if (detail.robot_description.isNotBlank()) {
@@ -1596,6 +1756,9 @@ private fun DetailHeaderContent(
     onOpenComments: () -> Unit,
     onOpenProfile: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    upvoted: Boolean = false,
+    togglingUpvote: Boolean = false,
+    onToggleUpvote: () -> Unit = {},
     twoRowStats: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1616,36 +1779,55 @@ private fun DetailHeaderContent(
         }
 
         val stats = listOf(
-            Triple(Icons.Rounded.ChatBubble, formatCount(detail.chat_num), "чатов"),
-            Triple(Icons.Rounded.MusicNote, formatCount(detail.message_num), "сообщений"),
-            Triple(Icons.Rounded.Favorite, formatCount(detail.upvote_count.toLong()), "лайков"),
-            Triple(Icons.Rounded.Star, formatCount(detail.collect_count.toLong()), "в избранном"),
+            RobotStat(Icons.Rounded.ChatBubble, formatCount(detail.chat_num), "чатов"),
+            RobotStat(Icons.Rounded.MusicNote, formatCount(detail.message_num), "сообщений"),
+            RobotStat(
+                icon = if (upvoted) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                value = formatCount(detail.upvote_count.toLong()),
+                label = if (upvoted) "мой лайк" else "лайк",
+                isLike = true,
+            ),
+            RobotStat(Icons.Rounded.Star, formatCount(detail.collect_count.toLong()), "в избранном"),
         )
+        val likePill: @Composable (RobotStat, Modifier) -> Unit = { stat, mod ->
+            StatPill(
+                icon = stat.icon,
+                value = stat.value,
+                label = stat.label,
+                modifier = mod,
+                onClick = onToggleUpvote,
+                enabled = !togglingUpvote,
+                active = upvoted,
+                contentDescription = if (upvoted) "Лайк уже поставлен" else "Поставить лайк персонажу",
+            )
+        }
+        val statPill: @Composable (RobotStat, Modifier) -> Unit = { stat, mod ->
+            if (stat.isLike) {
+                likePill(stat, mod)
+            } else {
+                StatPill(
+                    icon = stat.icon,
+                    value = stat.value,
+                    label = stat.label,
+                    modifier = mod,
+                )
+            }
+        }
         Spacer(Modifier.height(14.dp))
         if (twoRowStats) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 stats.chunked(2).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { (icon, value, label) ->
-                            StatPill(
-                                icon = icon,
-                                value = value,
-                                label = label,
-                                modifier = Modifier.weight(1f),
-                            )
+                        row.forEach { stat ->
+                            statPill(stat, Modifier.weight(1f))
                         }
                     }
                 }
             }
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                stats.forEach { (icon, value, label) ->
-                    StatPill(
-                        icon = icon,
-                        value = value,
-                        label = label,
-                        modifier = Modifier.weight(1f),
-                    )
+                stats.forEach { stat ->
+                    statPill(stat, Modifier.weight(1f))
                 }
             }
         }
@@ -2160,6 +2342,8 @@ private fun CommentsSheet(
     onSendComment: (String) -> Unit,
     onDeleteComment: (commentId: Long, rootCommentId: Long) -> Unit,
     onClearDeleteError: () -> Unit,
+    onToggleCommentLike: (commentId: Long, rootCommentId: Long) -> Unit,
+    onClearLikeError: () -> Unit,
     onStartReply: (rootCommentId: Long, targetCommentId: Long, targetUserId: Long, targetAuthor: String) -> Unit,
     onCancelReply: () -> Unit,
     onClearSendError: () -> Unit,
@@ -2270,6 +2454,20 @@ private fun CommentsSheet(
                     TextButton(onClick = onClearDeleteError) { Text("Ок") }
                 }
             }
+            if (state.commentLikeError != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = state.commentLikeError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onClearLikeError) { Text("Ок") }
+                }
+            }
             Spacer(Modifier.height(10.dp))
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 when {
@@ -2316,6 +2514,8 @@ private fun CommentsSheet(
                                     comment = comment,
                                     currentUserId = currentUserId,
                                     deletingIds = state.commentDeleting,
+                                    likingIds = state.commentLiking,
+                                    onToggleLike = onToggleCommentLike,
                                     expanded = comment.id in state.expandedReplies,
                                     replies = state.replies[comment.id],
                                     repliesLoadingMore = comment.id in state.repliesLoadingMore,
@@ -2507,10 +2707,66 @@ private fun CommentsFooter(
 }
 
 @Composable
+private fun CommentLikeChip(
+    liked: Boolean,
+    count: Int,
+    enabled: Boolean,
+    loading: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    val iconSize = if (compact) 13.dp else 15.dp
+    Surface(
+        onClick = onClick,
+        enabled = enabled && !loading,
+        modifier = modifier,
+        shape = CircleShape,
+        color = if (liked) colors.primaryContainer else colors.surfaceContainerHigh,
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 8.dp else 10.dp,
+                vertical = if (compact) 4.dp else 5.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (loading) {
+                LoadingIndicator(
+                    modifier = Modifier.size(iconSize),
+                    color = if (liked) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                )
+            } else {
+                Icon(
+                    imageVector = if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                    contentDescription = if (liked) "Убрать лайк" else "Поставить лайк",
+                    tint = if (liked) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = formatCount(count.toLong()),
+                style = if (compact) {
+                    MaterialTheme.typography.labelSmall
+                } else {
+                    MaterialTheme.typography.labelMedium
+                },
+                color = if (liked) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                fontWeight = if (liked) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        }
+    }
+}
+
+@Composable
 private fun CommentCard(
     comment: RobotComment,
     currentUserId: Long,
     deletingIds: Set<Long>,
+    likingIds: Set<Long>,
+    onToggleLike: (commentId: Long, rootCommentId: Long) -> Unit,
     expanded: Boolean,
     replies: List<RobotComment>?,
     repliesLoadingMore: Boolean,
@@ -2583,17 +2839,12 @@ private fun CommentCard(
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Rounded.ThumbUp,
-                    contentDescription = null,
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(15.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = formatCount(comment.upvote_count.toLong()),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant,
+                CommentLikeChip(
+                    liked = comment.is_upvote > 0,
+                    count = comment.upvote_count,
+                    enabled = comment.id > 0L,
+                    loading = comment.id in likingIds,
+                    onClick = { onToggleLike(comment.id, 0L) },
                 )
                 if (comment.p_count > 0) {
                     Spacer(Modifier.width(12.dp))
@@ -2699,6 +2950,8 @@ private fun CommentCard(
                                     reply = reply,
                                     isOwn = currentUserId > 0L && reply.user_id == currentUserId,
                                     deleting = reply.id in deletingIds,
+                                    liking = reply.id in likingIds,
+                                    onToggleLike = { onToggleLike(reply.id, comment.id) },
                                     onOpenProfile = onOpenProfile,
                                     onReply = { onReplyToReply(reply) },
                                     onDelete = { onDeleteReply(reply) },
@@ -2751,6 +3004,8 @@ private fun ReplyCard(
     reply: RobotComment,
     isOwn: Boolean,
     deleting: Boolean,
+    liking: Boolean,
+    onToggleLike: () -> Unit,
     onOpenProfile: (Long) -> Unit,
     onReply: () -> Unit,
     onDelete: () -> Unit,
@@ -2823,17 +3078,13 @@ private fun ReplyCard(
             }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Rounded.ThumbUp,
-                    contentDescription = null,
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(13.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = formatCount(reply.upvote_count.toLong()),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
+                CommentLikeChip(
+                    liked = reply.is_upvote > 0,
+                    count = reply.upvote_count,
+                    enabled = reply.id > 0L,
+                    loading = liking,
+                    onClick = onToggleLike,
+                    compact = true,
                 )
                 Spacer(Modifier.weight(1f))
                 TextButton(
@@ -2904,26 +3155,37 @@ private fun InfoLine(icon: ImageVector, text: String) {
     }
 }
 
+private data class RobotStat(
+    val icon: ImageVector,
+    val value: String,
+    val label: String,
+    val isLike: Boolean = false,
+)
+
 @Composable
 private fun StatPill(
     icon: ImageVector,
     value: String,
     label: String,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    active: Boolean = false,
+    contentDescription: String? = null,
 ) {
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
+    val colors = MaterialTheme.colorScheme
+    val container = if (active) colors.primaryContainer else colors.surfaceContainerLow
+    val iconTint = if (active) colors.onPrimaryContainer else colors.primary
+    val labelColor = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
+    val content: @Composable () -> Unit = {
         Column(
             modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                contentDescription = contentDescription,
+                tint = iconTint,
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.height(4.dp))
@@ -2931,15 +3193,31 @@ private fun StatPill(
                 text = value,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
+                color = if (active) colors.onPrimaryContainer else colors.onSurface,
                 maxLines = 1,
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = labelColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier,
+            shape = MaterialTheme.shapes.large,
+            color = container,
+        ) { content() }
+    } else {
+        Surface(
+            modifier = modifier,
+            shape = MaterialTheme.shapes.large,
+            color = container,
+        ) { content() }
     }
 }
