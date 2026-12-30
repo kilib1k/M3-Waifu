@@ -1,0 +1,36 @@
+# Local reference material: original APK, decompiled sources, scraped web files, API samples
+/original/
+/web/
+/docs/
+/tools/
+
+# Local config, credentials and test data
+local.properties
+test_account.json
+*.keystore
+*.jks
+*.p12
+*.pfx
+
+# Build output
+/.gradle/
+/.kotlin/
+/build/
+/app/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
