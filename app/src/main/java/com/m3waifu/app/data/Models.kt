@@ -153,15 +153,20 @@ data class RobotComment(
     val language: String = "",
     val upvote_count: Int = 0,
     val p_count: Int = 0,
+    val pid: Long = 0,
     val is_upvote: Int = 0,
     val created_at: String = "",
     val created_time: JsonElement? = null,
     val reply_to: Long = 0,
     val at_user_id: Long = 0,
     val userInfo: CommentUser? = null,
+    val at_user_info: CommentUser? = null,
 ) {
     val authorName: String get() = userInfo?.name?.trim().orEmpty().ifBlank { "Пользователь" }
     val authorAvatar: String get() = userInfo?.avatar.orEmpty()
+
+    /** Name of the user this reply points at, when the server included it. */
+    val replyTargetName: String get() = at_user_info?.name?.trim().orEmpty()
 
     /** The server translates comments into the request language and puts the result in `tr_content`. */
     val displayText: String get() = tr_content?.takeIf { it.isNotBlank() } ?: content

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,17 +44,24 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Reply
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SheetValue
@@ -70,10 +78,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -146,6 +157,23 @@ data class RobotDetailUiState(
     val repliesHasMore: Map<Long, Boolean> = emptyMap(),
     val repliesPage: Map<Long, Int> = emptyMap(),
     val repliesErrors: Map<Long, String> = emptyMap(),
+    // ---- writing comments
+    val commentReplyTarget: CommentReplyTarget? = null,
+    val commentSending: Boolean = false,
+    val commentSendError: String? = null,
+    /** Incremented after every successful send so the composer can clear its text field. */
+    val commentSentTick: Int = 0,
+)
+
+/** The comment/reply the user is currently answering in the composer. */
+data class CommentReplyTarget(
+    /** Top-level comment under which the new reply will be shown. */
+    val rootCommentId: Long,
+    /** Comment id sent to the server as `comment_id` (parent comment or a reply). */
+    val targetCommentId: Long,
+    /** Author of the target reply; only needed when replying to another reply. */
+    val targetUserId: Long = 0L,
+    val targetAuthor: String = "",
 )
 
 sealed interface RobotDetailEvent {
@@ -310,7 +338,13 @@ class RobotDetailViewModel(
     }
 
     fun closeComments() {
-        _state.update { it.copy(commentsOpen = false) }
+        _state.update {
+            it.copy(
+                commentsOpen = false,
+                commentReplyTarget = null,
+                commentSendError = null,
+            )
+        }
     }
 
     fun retryComments() {
@@ -339,6 +373,8 @@ class RobotDetailViewModel(
                 repliesHasMore = emptyMap(),
                 repliesPage = emptyMap(),
                 repliesErrors = emptyMap(),
+                commentReplyTarget = null,
+                commentSendError = null,
             )
         }
         loadFirstCommentsPage()
@@ -442,12 +478,113 @@ class RobotDetailViewModel(
         }
     }
 
-    private fun loadRepliesPage(commentId: Long, page: Int) {
+    // ------------------------------------------------------------ writing comments
+
+    /** Sets the comment the composer will reply to. */
+    fun startReply(rootCommentId: Long, targetCommentId: Long, targetUserId: Long, targetAuthor: String) {
+        if (rootCommentId <= 0L || targetCommentId <= 0L) return
+        _state.update {
+            it.copy(
+                commentReplyTarget = CommentReplyTarget(
+                    rootCommentId = rootCommentId,
+                    targetCommentId = targetCommentId,
+                    targetUserId = if (targetUserId > 0L) targetUserId else 0L,
+                    targetAuthor = targetAuthor.trim().ifBlank { "Пользователь" },
+                ),
+                commentSendError = null,
+            )
+        }
+    }
+
+    fun cancelReply() {
+        _state.update { it.copy(commentReplyTarget = null, commentSendError = null) }
+    }
+
+    fun clearCommentSendError() {
+        if (_state.value.commentSendError != null) {
+            _state.update { it.copy(commentSendError = null) }
+        }
+    }
+
+    /** Sends a new comment on the robot or a reply to the selected comment. */
+    fun sendComment(text: String) {
+        val content = text.trim()
+        if (content.isEmpty()) {
+            _state.update { it.copy(commentSendError = "Введите текст комментария") }
+            return
+        }
+        val st = _state.value
+        if (st.commentSending) return
+        val target = st.commentReplyTarget
+        val hadReplies = target != null && st.replies.containsKey(target.rootCommentId)
+        _state.update { it.copy(commentSending = true, commentSendError = null) }
+        viewModelScope.launch {
+            val result = runCatching {
+                repo.sendRobotComment(
+                    robotId = robotId,
+                    comment = content,
+                    replyToCommentId = target?.targetCommentId ?: 0L,
+                    atUserId = target?.targetUserId ?: 0L,
+                )
+            }
+            result.fold(
+                onSuccess = { created ->
+                    _state.update { cur ->
+                        if (target == null) {
+                            val alreadyThere = created.id != 0L && cur.comments.any { it.id == created.id }
+                            val list = if (alreadyThere) cur.comments else listOf(created) + cur.comments
+                            cur.copy(
+                                commentSending = false,
+                                commentSendError = null,
+                                commentSentTick = cur.commentSentTick + 1,
+                                comments = list,
+                                commentsLoaded = true,
+                                commentsPage = maxOf(cur.commentsPage, 1),
+                                detail = cur.detail?.let { d -> d.copy(comment_count = d.comment_count + 1) },
+                            )
+                        } else {
+                            val existing = cur.replies[target.rootCommentId].orEmpty()
+                            val alreadyThere = created.id != 0L && existing.any { it.id == created.id }
+                            val repliesNew = if (alreadyThere) existing else existing + created
+                            cur.copy(
+                                commentSending = false,
+                                commentSendError = null,
+                                commentSentTick = cur.commentSentTick + 1,
+                                commentReplyTarget = null,
+                                expandedReplies = cur.expandedReplies + target.rootCommentId,
+                                replies = cur.replies + (target.rootCommentId to repliesNew),
+                                repliesErrors = cur.repliesErrors - target.rootCommentId,
+                                comments = cur.comments.map { c ->
+                                    if (c.id == target.rootCommentId) c.copy(p_count = c.p_count + 1) else c
+                                },
+                            )
+                        }
+                    }
+                    if (target != null && !hadReplies) {
+                        // The new reply is shown immediately; merge the already existing
+                        // replies from the server behind it.
+                        loadRepliesPage(target.rootCommentId, 1, allowExisting = true)
+                    }
+                },
+                onFailure = { e ->
+                    _state.update {
+                        it.copy(
+                            commentSending = false,
+                            commentSendError = e.message ?: "Не удалось отправить комментарий",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    private fun loadRepliesPage(commentId: Long, page: Int, allowExisting: Boolean = false) {
         val st = _state.value
         val order = st.commentsOrder
         val first = page <= 1
         if (first) {
-            if (commentId in st.repliesLoading || st.replies.containsKey(commentId)) return
+            if (commentId in st.repliesLoading) return
+            if (!allowExisting && st.replies.containsKey(commentId)) return
             _state.update {
                 it.copy(
                     repliesLoading = it.repliesLoading + commentId,
@@ -471,13 +608,21 @@ class RobotDetailViewModel(
                 if (seq != commentsSeq || cur.commentsOrder != order) return@update cur
                 result.fold(
                     onSuccess = { list ->
-                        val prev = if (first) emptyList() else cur.replies[commentId].orEmpty()
-                        val known = prev.mapTo(HashSet()) { it.id }
-                        val fresh = if (first) list else list.filter { it.id == 0L || it.id !in known }
+                        val prev = cur.replies[commentId].orEmpty()
+                        val merged = if (first) {
+                            // Refresh with the server's first page while preserving optimistic
+                            // replies that are still awaiting moderation on the server.
+                            val serverIds = list.mapNotNull { it.id.takeIf { id -> id != 0L } }.toSet()
+                            val localOnly = prev.filter { it.id == 0L || it.id !in serverIds }
+                            list + localOnly
+                        } else {
+                            val known = prev.mapTo(HashSet()) { it.id }
+                            prev + list.filter { it.id == 0L || it.id !in known }
+                        }
                         cur.copy(
                             repliesLoading = cur.repliesLoading - commentId,
                             repliesLoadingMore = cur.repliesLoadingMore - commentId,
-                            replies = cur.replies + (commentId to (prev + fresh)),
+                            replies = cur.replies + (commentId to merged),
                             repliesPage = cur.repliesPage + (commentId to page),
                             repliesHasMore = cur.repliesHasMore + (commentId to (list.size >= COMMENTS_PAGE_SIZE)),
                             repliesErrors = cur.repliesErrors - commentId,
@@ -763,6 +908,12 @@ fun RobotDetailScreen(
             onToggleReplies = { vm.toggleReplies(it) },
             onLoadMoreReplies = { vm.loadMoreReplies(it) },
             onRetryReplies = { vm.retryReplies(it) },
+            onSendComment = { vm.sendComment(it) },
+            onStartReply = { rootId, targetId, targetUserId, targetAuthor ->
+                vm.startReply(rootId, targetId, targetUserId, targetAuthor)
+            },
+            onCancelReply = { vm.cancelReply() },
+            onClearSendError = { vm.clearCommentSendError() },
         )
     }
 }
@@ -1662,6 +1813,10 @@ private fun CommentsSheet(
     onToggleReplies: (Long) -> Unit,
     onLoadMoreReplies: (Long) -> Unit,
     onRetryReplies: (Long) -> Unit,
+    onSendComment: (String) -> Unit,
+    onStartReply: (rootCommentId: Long, targetCommentId: Long, targetUserId: Long, targetAuthor: String) -> Unit,
+    onCancelReply: () -> Unit,
+    onClearSendError: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val sheetState = rememberBottomSheetState(
@@ -1669,6 +1824,16 @@ private fun CommentsSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
     val total = maxOf(commentCount, state.comments.size)
+    var text by rememberSaveable { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val replyTarget = state.commentReplyTarget
+    val canSend = text.isNotBlank() && !state.commentSending
+    LaunchedEffect(state.commentSentTick) {
+        if (state.commentSentTick > 0) text = ""
+    }
+    LaunchedEffect(replyTarget) {
+        if (replyTarget != null) runCatching { focusRequester.requestFocus() }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1678,6 +1843,7 @@ private fun CommentsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.88f)
+                .imePadding()
                 .padding(horizontal = 16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1746,7 +1912,7 @@ private fun CommentsSheet(
                     else -> {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
+                            contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             itemsIndexed(
@@ -1763,6 +1929,10 @@ private fun CommentsSheet(
                                     onToggleReplies = { onToggleReplies(comment.id) },
                                     onLoadMoreReplies = { onLoadMoreReplies(comment.id) },
                                     onRetryReplies = { onRetryReplies(comment.id) },
+                                    onReply = { onStartReply(comment.id, comment.id, 0L, comment.authorName) },
+                                    onReplyToReply = { reply ->
+                                        onStartReply(comment.id, reply.id, reply.user_id, reply.authorName)
+                                    },
                                 )
                             }
                             if (state.commentsLoaded && state.commentsHasMore) {
@@ -1779,6 +1949,106 @@ private fun CommentsSheet(
                     }
                 }
             }
+            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
+            Spacer(Modifier.height(8.dp))
+            if (replyTarget != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceContainerHigh,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Reply,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Ответ для ${replyTarget.targetAuthor}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = onCancelReply,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Отменить ответ",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        if (state.commentSendError != null) onClearSendError()
+                    },
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                    enabled = !state.commentSending,
+                    placeholder = {
+                        Text(
+                            text = if (replyTarget != null) "Ответить ${replyTarget.targetAuthor}…"
+                            else "Написать комментарий…",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(22.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.primary,
+                        unfocusedBorderColor = colors.outlineVariant,
+                        focusedContainerColor = colors.surfaceContainerLow,
+                        unfocusedContainerColor = colors.surfaceContainerLow,
+                        disabledContainerColor = colors.surfaceContainerLow,
+                    ),
+                )
+                FilledIconButton(
+                    onClick = {
+                        if (canSend) onSendComment(text)
+                    },
+                    enabled = canSend,
+                    modifier = Modifier.size(48.dp),
+                    shape = CircleShape,
+                ) {
+                    if (state.commentSending) {
+                        LoadingIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = LocalContentColor.current,
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Send, contentDescription = "Отправить")
+                    }
+                }
+            }
+            if (state.commentSendError != null) {
+                Text(
+                    text = state.commentSendError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.error,
+                    modifier = Modifier.padding(start = 6.dp, top = 4.dp),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
@@ -1834,6 +2104,8 @@ private fun CommentCard(
     onToggleReplies: () -> Unit,
     onLoadMoreReplies: () -> Unit,
     onRetryReplies: () -> Unit,
+    onReply: () -> Unit,
+    onReplyToReply: (RobotComment) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -1924,6 +2196,20 @@ private fun CommentCard(
                         }
                     }
                 }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = onReply,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Reply,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text("Ответить", style = MaterialTheme.typography.labelMedium)
+                }
             }
             if (expanded) {
                 Spacer(Modifier.height(8.dp))
@@ -1963,7 +2249,7 @@ private fun CommentCard(
 
                         else -> {
                             replies.forEach { reply ->
-                                ReplyCard(reply)
+                                ReplyCard(reply = reply, onReply = { onReplyToReply(reply) })
                             }
                             when {
                                 repliesLoadingMore -> Row(
@@ -2008,8 +2294,9 @@ private fun CommentCard(
 }
 
 @Composable
-private fun ReplyCard(reply: RobotComment) {
+private fun ReplyCard(reply: RobotComment, onReply: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val replyTargetName = reply.replyTargetName
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -2043,6 +2330,15 @@ private fun ReplyCard(reply: RobotComment) {
                 }
             }
             Spacer(Modifier.height(6.dp))
+            if (reply.at_user_id > 0L && replyTargetName.isNotBlank()) {
+                Text(
+                    text = "В ответ: $replyTargetName",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary,
+                )
+                Spacer(Modifier.height(3.dp))
+            }
             Text(
                 text = reply.displayText.trim(),
                 style = MaterialTheme.typography.bodySmall,
@@ -2070,6 +2366,20 @@ private fun ReplyCard(reply: RobotComment) {
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
                 )
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = onReply,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Reply,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text("Ответить", style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
     }

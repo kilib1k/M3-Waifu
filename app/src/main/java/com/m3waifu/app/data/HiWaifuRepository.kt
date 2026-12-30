@@ -792,6 +792,45 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
         return decodeOrThrow(resp) { decodeCommentList(it) }
     }
 
+    /**
+     * Publishes a comment on a robot, or a reply when [replyToCommentId] is set.
+     * For a reply to another reply, pass that reply's author as [atUserId]; when replying
+     * directly to a top-level comment the server infers the recipient, so `0` is expected.
+     */
+    suspend fun sendRobotComment(
+        robotId: Long,
+        comment: String,
+        replyToCommentId: Long = 0L,
+        atUserId: Long = 0L,
+        visible: Int = 1,
+    ): RobotComment {
+        val payload = LinkedHashMap<String, JsonElement>()
+        payload["robot_id"] = JsonPrimitive(robotId)
+        payload["comment"] = JsonPrimitive(comment)
+        payload["visible"] = JsonPrimitive(visible)
+        if (replyToCommentId > 0L) payload["comment_id"] = JsonPrimitive(replyToCommentId)
+        if (atUserId > 0L) payload["at_user_id"] = JsonPrimitive(atUserId)
+        val resp = api.post("/client/robot/comment/send", payload)
+        if (!resp.isSuccess) {
+            if (resp.isAuthError) _authExpired.tryEmit(Unit)
+            val raw = resp.message
+            val friendly = when {
+                raw.contains("comment cannot be empty", ignoreCase = true) ->
+                    "Введите текст комментария"
+                raw.contains("frequent operations", ignoreCase = true) ->
+                    "Слишком частые действия. Подождите немного и попробуйте снова."
+                raw.contains("verification failed", ignoreCase = true) ->
+                    "Сервер не смог подтвердить действие. Попробуйте позже."
+                resp.isAuthError -> "Сессия истекла. Войдите снова."
+                else -> errorText(resp)
+            }
+            throw ApiException(resp.status, friendly)
+        }
+        return decodeOrThrow(resp) { el ->
+            api.json.decodeFromJsonElement(RobotComment.serializer(), el)
+        }
+    }
+
     // ------------------------------------------------------------ lorebooks
 
     suspend fun myLorebooks(page: Int = 1, pageSize: Int = 50): PagedResult<LorebookItem> {
