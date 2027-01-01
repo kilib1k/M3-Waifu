@@ -197,14 +197,44 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
         }
     }
 
-    suspend fun homeCategories(): List<RobotCard> {
-        val resp = api.get("/client/common/recommend/categories")
-        return decodeOrThrow(resp) { api.json.decodeFromJsonElement<List<RobotCard>>(it) }
+    /**
+     * Infinite personalized feed used by the official «Для вас» tab
+     * (`/client/common/recommend/categories` with `page` + `page_size` + `slim`).
+     * Passing [categoryId] loads the same feed filtered by one category tab.
+     */
+    suspend fun recommendRobots(
+        page: Int,
+        pageSize: Int = 30,
+        categoryId: Int? = null,
+    ): List<RobotCard> {
+        val params = LinkedHashMap<String, Any?>()
+        params["page"] = page
+        if (categoryId != null && categoryId > 0) params["categories"] = categoryId
+        params["page_size"] = pageSize
+        params["slim"] = 1
+        val resp = api.get("/client/common/recommend/categories", params)
+        return decodeListFlexible(resp, RobotCard.serializer())
     }
 
-    suspend fun discover(page: Int, limit: Int = 30): List<RobotCard> {
-        val resp = api.get("/client/common/recommend/discover", mapOf("page" to page, "limit" to limit))
-        return decodeOrThrow(resp) { api.json.decodeFromJsonElement<List<RobotCard>>(it) }
+    /** Category tabs shown in the official home top bar (`/Api/Categories/index`). */
+    suspend fun homeCategoryTabs(): List<HomeCategory> {
+        val resp = api.legacy(
+            "/Api/Categories/index",
+            mapOf(
+                "status" to JsonPrimitive(1),
+                "order" to JsonPrimitive("asc"),
+                "sort" to JsonPrimitive("sequence"),
+            ),
+        )
+        return decodeOrThrow(resp) { el ->
+            val arr = when (el) {
+                is JsonArray -> el
+                is JsonObject -> (el["data"] as? JsonArray) ?: (el["list"] as? JsonArray) ?: JsonArray(emptyList())
+                else -> JsonArray(emptyList())
+            }
+            api.json.decodeFromJsonElement(ListSerializer(HomeCategory.serializer()), arr)
+        }.filter { it.cid > 0 && it.name.isNotBlank() }
+            .sortedBy { it.sequence }
     }
 
     suspend fun search(keyword: String, page: Int, limit: Int = 30): SearchData {

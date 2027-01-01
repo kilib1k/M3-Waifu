@@ -604,6 +604,14 @@ data class CategoryOption(
     val name: String,
 )
 
+/** Category tab in the home feed (`/Api/Categories/index`). */
+@Serializable
+data class HomeCategory(
+    val cid: Int = 0,
+    val name: String = "",
+    val sequence: Int = 0,
+)
+
 /** Public profile info returned by `/Api/Follower/userInformation`. */
 @Serializable
 data class UserProfileInfo(
