@@ -3,6 +3,7 @@ package com.m3waifu.app.ui.create
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,13 +25,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
@@ -37,6 +43,11 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Person
@@ -47,12 +58,13 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -66,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,10 +89,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -125,7 +144,7 @@ data class RobotForm(
     val scene: String = "",
     val description: String = "",
     val conversations: String = "",
-    val attributes: List<RobotAttribute> = listOf(RobotAttribute()),
+    val attributes: List<RobotAttribute> = emptyList(),
     val categoryIds: Set<Int> = emptySet(),
     val tags: List<String> = emptyList(),
     val visibility: Int = 1,
@@ -136,6 +155,7 @@ data class RobotForm(
     val musicId: Int? = null,
     val lorebookIds: Set<Long> = emptySet(),
     val moments: List<MomentDraft> = emptyList(),
+    val backgroundImage: String? = null,
 )
 
 fun RobotEditSource.toForm(): RobotForm = RobotForm(
@@ -146,7 +166,7 @@ fun RobotEditSource.toForm(): RobotForm = RobotForm(
     scene = scene,
     description = description,
     conversations = conversations,
-    attributes = if (attributes.isEmpty()) listOf(RobotAttribute()) else attributes,
+    attributes = attributes.filter { it.key.isNotBlank() || it.value.isNotBlank() },
     categoryIds = categoryIds.toSet(),
     tags = tags.take(5),
     visibility = if (visibility == 1) 1 else 0,
@@ -162,6 +182,7 @@ fun RobotEditSource.toForm(): RobotForm = RobotForm(
             triggerDesc = it.trigger_desc.ifBlank { it.trigger }.ifBlank { it.emotion },
         )
     },
+    backgroundImage = backgroundImage,
 )
 
 // ---------------------------------------------------------------- view model
@@ -175,6 +196,7 @@ data class CreateRobotUiState(
     val lorebooks: List<LorebookItem> = emptyList(),
     val uploadingAvatar: Boolean = false,
     val uploadingMoment: Boolean = false,
+    val uploadingBackground: Boolean = false,
     val saving: Boolean = false,
     val savingLorebook: Boolean = false,
     val loadingLorebook: Boolean = false,
@@ -272,6 +294,21 @@ class CreateRobotViewModel(private val repo: HiWaifuRepository) : ViewModel() {
         }
     }
 
+    fun uploadBackground(bytes: ByteArray, mime: String, onDone: (String) -> Unit) {
+        if (_state.value.uploadingBackground) return
+        _state.update { it.copy(uploadingBackground = true) }
+        viewModelScope.launch {
+            runCatching { repo.uploadImage(bytes, mime, dir = "robot_background") }
+                .onSuccess { url ->
+                    _state.update { it.copy(uploadingBackground = false) }
+                    onDone(url)
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(uploadingBackground = false, message = e.message ?: "Не удалось загрузить фон") }
+                }
+        }
+    }
+
     fun save(payload: RobotPayload, editId: Long?) {
         if (_state.value.saving) return
         _state.update { it.copy(saving = true) }
@@ -342,6 +379,12 @@ class CreateRobotViewModel(private val repo: HiWaifuRepository) : ViewModel() {
 
 // ---------------------------------------------------------------- screen
 
+private data class MemoryCardEditorRequest(
+    val index: Int?,
+    val key: String,
+    val value: String,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateRobotScreen(
@@ -366,12 +409,27 @@ fun CreateRobotScreen(
     var showVoicePicker by remember { mutableStateOf(false) }
     var showMusicPicker by remember { mutableStateOf(false) }
     var lorebookEditor by remember { mutableStateOf<LorebookEditorRequest?>(null) }
+    var showBackgroundSheet by remember { mutableStateOf(false) }
+    var showImagePreview by remember { mutableStateOf(false) }
+    var memoryEditor by remember { mutableStateOf<MemoryCardEditorRequest?>(null) }
+    var showSortMemory by remember { mutableStateOf(false) }
+    var promptEditor by remember { mutableStateOf(false) }
+    var guideEditor by remember { mutableStateOf(false) }
+    var momentTriggerEditor by remember { mutableStateOf<Int?>(null) }
+
+    fun showMessage(text: String) {
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(text)
+        }
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
                 val data = withContext(Dispatchers.IO) { readImageBytes(context, uri) }
                 if (data == null) {
+                    snackbar.currentSnackbarData?.dismiss()
                     snackbar.showSnackbar("Не удалось прочитать изображение")
                 } else {
                     vm.uploadAvatar(data.first, data.second) { url -> form = form.copy(avatar = url) }
@@ -384,10 +442,26 @@ fun CreateRobotScreen(
             scope.launch {
                 val data = withContext(Dispatchers.IO) { readImageBytes(context, uri) }
                 if (data == null) {
+                    snackbar.currentSnackbarData?.dismiss()
                     snackbar.showSnackbar("Не удалось прочитать изображение")
                 } else {
                     vm.uploadMoment(data.first, data.second) { url ->
                         form = form.copy(moments = form.moments + MomentDraft(imageUrl = url))
+                    }
+                }
+            }
+        }
+    }
+    val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val data = withContext(Dispatchers.IO) { readImageBytes(context, uri) }
+                if (data == null) {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar("Не удалось прочитать изображение")
+                } else {
+                    vm.uploadBackground(data.first, data.second) { url ->
+                        form = form.copy(backgroundImage = url)
                     }
                 }
             }
@@ -416,20 +490,11 @@ fun CreateRobotScreen(
         }
     }
 
-    val title = when {
-        isEdit -> "Редактирование персонажа"
-        cloneFromDetail -> "Клонирование персонажа"
-        else -> "Новый персонаж"
-    }
-
     val addTag: () -> Unit = {
         val t = tagInput.trim().trimStart('#').trim()
         if (t.isNotEmpty()) {
             when {
-                form.tags.size >= 5 -> scope.launch {
-                    snackbar.currentSnackbarData?.dismiss()
-                    snackbar.showSnackbar("Можно добавить не больше 5 хэштегов")
-                }
+                form.tags.size >= 5 -> showMessage("Можно добавить не больше 5 хэштегов")
                 form.tags.none { it.equals(t, ignoreCase = true) } -> {
                     form = form.copy(tags = form.tags + t)
                     tagInput = ""
@@ -439,27 +504,24 @@ fun CreateRobotScreen(
         }
     }
 
+    val addMemoryCard: () -> Unit = {
+        if (form.attributes.size >= 100) {
+            showMessage("Можно добавить не больше 100 карточек памяти")
+        } else {
+            memoryEditor = MemoryCardEditorRequest(index = null, key = "", value = "")
+        }
+    }
+
     val saveForm: () -> Unit = {
         val name = form.name.trim()
         val avatar = form.avatar.trim()
         when {
             state.saving -> Unit
-            name.isEmpty() -> scope.launch {
-                snackbar.currentSnackbarData?.dismiss()
-                snackbar.showSnackbar("Введите имя персонажа")
-            }
-            name.length > 48 -> scope.launch {
-                snackbar.currentSnackbarData?.dismiss()
-                snackbar.showSnackbar("Имя не должно превышать 48 символов")
-            }
-            avatar.isEmpty() -> scope.launch {
-                snackbar.currentSnackbarData?.dismiss()
-                snackbar.showSnackbar("Добавьте аватар персонажа")
-            }
-            state.uploadingAvatar || state.uploadingMoment -> scope.launch {
-                snackbar.currentSnackbarData?.dismiss()
-                snackbar.showSnackbar("Дождитесь окончания загрузки изображения")
-            }
+            name.isEmpty() -> showMessage("Введите имя персонажа")
+            name.length > 48 -> showMessage("Имя не должно превышать 48 символов")
+            avatar.isEmpty() -> showMessage("Добавьте аватар персонажа")
+            state.uploadingAvatar || state.uploadingMoment || state.uploadingBackground ->
+                showMessage("Дождитесь окончания загрузки изображения")
             else -> {
                 val payload = RobotPayload(
                     robotsId = if (isEdit) robotId else null,
@@ -485,7 +547,7 @@ fun CreateRobotScreen(
                     sceneImages = form.moments.map {
                         SceneImage(image_url = it.imageUrl, trigger_desc = it.triggerDesc.trim())
                     },
-                    backgroundImage = null,
+                    backgroundImage = form.backgroundImage?.trim()?.takeIf { it.isNotEmpty() },
                 )
                 vm.save(payload, if (isEdit) robotId else null)
             }
@@ -499,8 +561,12 @@ fun CreateRobotScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge,
+                        text = when {
+                            isEdit -> "Редактирование"
+                            cloneFromDetail -> "Клонирование"
+                            else -> "Новый персонаж"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -511,14 +577,23 @@ fun CreateRobotScreen(
                         Icon(Icons.Rounded.ArrowBack, contentDescription = "Назад")
                     }
                 },
+                actions = {
+                    TextButton(onClick = { showBackgroundSheet = true }) {
+                        Text(
+                            text = "Изменить фон",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                        )
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surface,
                 ),
             )
         },
         bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
+            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -526,32 +601,22 @@ fun CreateRobotScreen(
                         .imePadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    Button(
+                    GradientActionButton(
+                        text = when {
+                            state.saving -> "Сохраняю…"
+                            isEdit -> "Сохранить изменения"
+                            else -> "Создать персонажа"
+                        },
                         onClick = { saveForm() },
-                        enabled = !state.saving && !state.uploadingAvatar && !state.uploadingMoment,
-                        modifier = Modifier.fillMaxWidth().height(54.dp),
-                        shape = RoundedCornerShape(20.dp),
-                    ) {
-                        if (state.saving) {
-                            LoadingIndicator(modifier = Modifier.size(22.dp), color = MaterialTheme.colorScheme.onPrimary)
-                            Spacer(Modifier.width(10.dp))
-                            Text("Сохраняю…", style = MaterialTheme.typography.titleMedium)
-                        } else {
-                            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = if (isEdit) "Сохранить изменения" else "Создать персонажа",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                        }
-                    }
+                        enabled = !state.saving && !state.uploadingAvatar &&
+                            !state.uploadingMoment && !state.uploadingBackground,
+                        loading = state.saving,
+                    )
                 }
             }
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { inner ->
-        val loadingInitial = needSource && form.name.isBlank() && form.avatar.isBlank() &&
-            (state.loadingSource || state.loadError != null)
         Box(Modifier.fillMaxSize().padding(inner)) {
             when {
                 needSource && form.name.isBlank() && form.avatar.isBlank() && state.loadingSource -> {
@@ -571,35 +636,36 @@ fun CreateRobotScreen(
                 }
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    if (!isEdit && !loadingInitial) {
+                    if (!isEdit) {
                         item(key = "clone_id") {
-                            FormSection(
-                                title = "Клонировать по ID",
-                                subtitle = "Загрузите существующего персонажа по ID — поля заполнятся автоматически. Промпт переносится только если автор открыл к нему доступ.",
-                            ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                SectionHeader(
+                                    title = "Клонировать по ID",
+                                    subtitle = "Загрузите существующего персонажа — поля заполнятся автоматически. Промпт переносится только если автор открыл к нему доступ.",
+                                )
+                                Spacer(Modifier.height(8.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    OutlinedTextField(
+                                    ExpressiveField(
                                         value = cloneIdInput,
                                         onValueChange = { v -> cloneIdInput = v.filter { it.isDigit() }.take(12) },
                                         modifier = Modifier.weight(1f),
-                                        label = { Text("ID персонажа") },
+                                        placeholder = "ID персонажа",
                                         singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        maxLength = 12,
+                                        showCounter = false,
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     FilledTonalButton(
                                         onClick = {
                                             val id = cloneIdInput.toLongOrNull()
                                             if (id != null && id > 0L) vm.loadSource(id, forEdit = false)
-                                            else scope.launch {
-                                                snackbar.currentSnackbarData?.dismiss()
-                                                snackbar.showSnackbar("Введите числовой ID персонажа")
-                                            }
+                                            else showMessage("Введите числовой ID персонажа")
                                         },
                                         enabled = !state.loadingSource,
+                                        shape = RoundedCornerShape(18.dp),
                                     ) { Text("Загрузить") }
                                 }
                                 if (state.loadingSource) {
@@ -626,12 +692,58 @@ fun CreateRobotScreen(
                         }
                     }
 
-                    item(key = "main") {
-                        FormSection(title = "Основное") {
+                    item(key = "cover_avatar") {
+                        Column(Modifier.fillMaxWidth()) {
+                            val background = form.backgroundImage?.takeIf { it.isNotBlank() }
+                            val hasPreview = background != null || form.avatar.isNotBlank()
+                            Surface(
+                                onClick = {
+                                    if (hasPreview) showImagePreview = true else showBackgroundSheet = true
+                                },
+                                modifier = Modifier.fillMaxWidth().height(152.dp),
+                                shape = RoundedCornerShape(26.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Box(Modifier.fillMaxSize()) {
+                                    if (background != null) {
+                                        AsyncImage(
+                                            model = background,
+                                            contentDescription = "Фон персонажа",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        Box(
+                                            Modifier.matchParentSize().background(
+                                                Brush.verticalGradient(
+                                                    listOf(Color(0x22000000), Color(0xAA0B0816)),
+                                                ),
+                                            ),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.align(Alignment.Center),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardDoubleArrowDown,
+                                            contentDescription = null,
+                                            tint = if (background != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(30.dp),
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "Нажмите, чтобы просмотреть",
+                                            color = if (background != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Avatar(
                                     url = form.avatar.takeIf { it.isNotBlank() },
-                                    size = 84.dp,
+                                    size = 82.dp,
                                     fallbackIcon = Icons.Rounded.Person,
                                 )
                                 Spacer(Modifier.width(14.dp))
@@ -656,41 +768,45 @@ fun CreateRobotScreen(
                                         }
                                     }
                                     Text(
-                                        text = "Рекомендуется вертикальное изображение",
+                                        text = "Аватар · рекомендуется вертикальное изображение",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
-                            OutlinedTextField(
+                            ExpressiveField(
                                 value = form.avatar,
                                 onValueChange = { form = form.copy(avatar = it.trim()) },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Ссылка на аватар") },
-                                placeholder = { Text("https://…") },
+                                placeholder = "Ссылка на аватар https://…",
                                 singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
+                                maxLength = 1000,
+                                showCounter = false,
                             )
-                            Spacer(Modifier.height(12.dp))
-                            OutlinedTextField(
+                        }
+                    }
+
+                    item(key = "name_gender") {
+                        Column(Modifier.fillMaxWidth()) {
+                            ExpressiveField(
                                 value = form.name,
                                 onValueChange = { v -> if (v.length <= 48) form = form.copy(name = v) },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Имя персонажа") },
-                                placeholder = { Text("Например: Элиза") },
+                                placeholder = "Имя персонажа",
                                 singleLine = true,
-                                supportingText = { Text("${form.name.length}/48") },
-                                shape = RoundedCornerShape(16.dp),
+                                maxLength = 48,
+                                showCounter = true,
                             )
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
                             Text(
                                 text = "Пол",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp),
                             )
                             Spacer(Modifier.height(6.dp))
-                            val genders = listOf(1 to "Мужской", 2 to "Женский", 3 to "Другое")
+                            val genders = listOf(1 to "Мужской", 2 to "Женский", 3 to "Небинарный")
                             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                                 genders.forEachIndexed { index, (value, label) ->
                                     SegmentedButton(
@@ -698,157 +814,211 @@ fun CreateRobotScreen(
                                         onClick = { form = form.copy(gender = value) },
                                         shape = SegmentedButtonDefaults.itemShape(index = index, count = genders.size),
                                         icon = {},
-                                        label = { Text(label, maxLines = 1) },
+                                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(12.dp))
-                            OutlinedTextField(
-                                value = form.scene,
-                                onValueChange = { form = form.copy(scene = it) },
-                                modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Краткое описание (сцена)") },
-                                placeholder = { Text("Пара слов о персонаже для карточки и шапки профиля") },
-                                minLines = 2,
-                                maxLines = 4,
-                                shape = RoundedCornerShape(16.dp),
+                        }
+                    }
+
+                    item(key = "scene") {
+                        ExpressiveField(
+                            value = form.scene,
+                            onValueChange = { form = form.copy(scene = it) },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = "Краткое описание (сцена) — пара слов о персонаже для карточки",
+                            minLines = 2,
+                            maxLines = 4,
+                            maxLength = 200,
+                            showCounter = true,
+                            showTokens = true,
+                        )
+                    }
+
+                    item(key = "description") {
+                        ExpressiveField(
+                            value = form.description,
+                            onValueChange = { form = form.copy(description = it) },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = "Описание персонажа — расскажите о нём другим пользователям",
+                            minLines = 4,
+                            maxLines = 9,
+                            maxLength = 1000,
+                            showCounter = true,
+                            showTokens = true,
+                        )
+                    }
+
+                    item(key = "memory") {
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Карточка памяти (${form.attributes.size}/100)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                                IconButton(onClick = addMemoryCard, modifier = Modifier.size(38.dp)) {
+                                    Icon(
+                                        Icons.Rounded.Add,
+                                        contentDescription = "Добавить карточку памяти",
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        showMessage(
+                                            "Карточка памяти — это факт о персонаже: личность, внешность, привычки, отношения. " +
+                                                "Кнопки внизу карточки вставляют {{user}} и {{char}}.",
+                                        )
+                                    },
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Info,
+                                        contentDescription = "Подсказка",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (form.attributes.size > 1) {
+                                    TextButton(onClick = { showSortMemory = true }) {
+                                        Text("Сортировать", style = MaterialTheme.typography.labelLarge)
+                                        Icon(
+                                            Icons.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "Советы: Напишите уникальные черты вашего персонажа.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp, top = 0.dp, bottom = 10.dp),
                             )
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedTextField(
-                                value = form.description,
-                                onValueChange = { form = form.copy(description = it) },
-                                modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Описание персонажа") },
-                                placeholder = { Text("Подробное описание для других пользователей") },
-                                minLines = 3,
-                                maxLines = 8,
-                                shape = RoundedCornerShape(16.dp),
-                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                item(key = "add_memory_tile") {
+                                    Surface(
+                                        onClick = addMemoryCard,
+                                        modifier = Modifier.size(width = 96.dp, height = 100.dp),
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = "Добавить карточку памяти",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(30.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                itemsIndexed(
+                                    items = form.attributes,
+                                    key = { index, _ -> "memory_card_$index" },
+                                ) { index, attr ->
+                                    Surface(
+                                        onClick = { memoryEditor = MemoryCardEditorRequest(index, attr.key, attr.value) },
+                                        modifier = Modifier.width(152.dp).height(100.dp),
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ) {
+                                        Column(Modifier.fillMaxSize().padding(12.dp)) {
+                                            Text(
+                                                text = attr.key.ifBlank { "Без названия" },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = attr.value.ifBlank { "Нажмите, чтобы заполнить" },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (attr.value.isBlank()) {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f)
+                                                },
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
                     item(key = "greeting") {
-                        FormSection(
-                            title = "Приветствие",
-                            subtitle = "Первое сообщение, которое персонаж отправит в новом чате.",
-                        ) {
-                            OutlinedTextField(
+                        Column(Modifier.fillMaxWidth()) {
+                            SectionHeader(
+                                title = "Приветствие",
+                                subtitle = "Что персонаж скажет, чтобы начать разговор?",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            ExpressiveField(
                                 value = form.greeting,
                                 onValueChange = { form = form.copy(greeting = it) },
                                 modifier = Modifier.fillMaxWidth(),
-                                placeholder = { Text("Например: *улыбается* Привет! Меня зовут Элиза. Что тебя беспокоит?") },
+                                placeholder = "Например: *улыбается* Привет! Меня зовут Элиза. Что тебя беспокоит?",
                                 minLines = 4,
                                 maxLines = 10,
-                                shape = RoundedCornerShape(16.dp),
+                                maxLength = 1000,
+                                showCounter = true,
+                                showTokens = true,
                             )
                         }
                     }
 
                     item(key = "prompt") {
-                        FormSection(
-                            title = "Промпт и примеры диалогов",
-                            subtitle = "Характер, правила поведения и примеры реплик. Используйте {{char}} и {{user}}.",
-                        ) {
-                            OutlinedTextField(
-                                value = form.conversations,
-                                onValueChange = { form = form.copy(conversations = it) },
-                                modifier = Modifier.fillMaxWidth(),
-                                placeholder = { Text("{{char}}: *улыбается* Привет!\n{{user}}: Привет!\n{{char}}: Как твои дела?") },
-                                minLines = 6,
-                                maxLines = 16,
-                                shape = RoundedCornerShape(16.dp),
+                        Column(Modifier.fillMaxWidth()) {
+                            SectionHeader(
+                                title = "Промпт и примеры диалогов",
+                                subtitle = "Характер, правила поведения и примеры реплик.",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            EditorPreviewCard(
+                                text = form.conversations,
+                                placeholder = "Нажмите, чтобы заполнить промпт и примеры диалогов…",
+                                onClick = { promptEditor = true },
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = "Промпт виден другим пользователям только если включён показ промпта в настройках видимости ниже.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
                             )
                         }
                     }
 
-                    item(key = "memory") {
-                        FormSection(
-                            title = "Карточки памяти",
-                            subtitle = "Ключ — значение: личность, внешность, привычки и другие факты о персонаже.",
-                        ) {
-                            form.attributes.forEachIndexed { index, attr ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    OutlinedTextField(
-                                        value = attr.key,
-                                        onValueChange = { v ->
-                                            val list = form.attributes.toMutableList()
-                                            list[index] = attr.copy(key = v)
-                                            form = form.copy(attributes = list)
-                                        },
-                                        modifier = Modifier.weight(0.42f),
-                                        label = { Text("Ключ") },
-                                        placeholder = { Text("Личность") },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(14.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    OutlinedTextField(
-                                        value = attr.value,
-                                        onValueChange = { v ->
-                                            val list = form.attributes.toMutableList()
-                                            list[index] = attr.copy(value = v)
-                                            form = form.copy(attributes = list)
-                                        },
-                                        modifier = Modifier.weight(0.58f),
-                                        label = { Text("Значение") },
-                                        placeholder = { Text("Добрая, но с характером") },
-                                        minLines = 1,
-                                        maxLines = 4,
-                                        shape = RoundedCornerShape(14.dp),
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            val list = form.attributes.toMutableList()
-                                            list.removeAt(index)
-                                            form = form.copy(
-                                                attributes = if (list.isEmpty()) listOf(RobotAttribute()) else list,
-                                            )
-                                        },
-                                    ) {
-                                        Icon(Icons.Rounded.Delete, contentDescription = "Удалить карточку", tint = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                            }
-                            TextButton(
-                                onClick = {
-                                    if (form.attributes.size < 30) {
-                                        form = form.copy(attributes = form.attributes + RobotAttribute())
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Добавить карточку")
-                            }
-                        }
-                    }
-
                     item(key = "tags") {
-                        FormSection(
-                            title = "Хэштеги",
-                            subtitle = "До 5 тегов личности — помогают другим быстрее понять персонажа.",
-                        ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            SectionHeader(
+                                title = "Хэштеги",
+                                subtitle = "До 5 тегов личности — помогают другим быстрее понять персонажа.",
+                            )
+                            Spacer(Modifier.height(8.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
+                                ExpressiveField(
                                     value = tagInput,
                                     onValueChange = { if (it.length <= 30) tagInput = it.replace("\n", " ") },
                                     modifier = Modifier.weight(1f),
-                                    label = { Text("Новый хэштег") },
-                                    placeholder = { Text("например: заботливый") },
+                                    placeholder = "Новый хэштег, например: заботливый",
                                     singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
+                                    maxLength = 30,
+                                    showCounter = false,
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                IconButton(onClick = { addTag() }, enabled = tagInput.isNotBlank() && form.tags.size < 5) {
+                                IconButton(
+                                    onClick = { addTag() },
+                                    enabled = tagInput.isNotBlank() && form.tags.size < 5,
+                                ) {
                                     Icon(Icons.Rounded.Add, contentDescription = "Добавить хэштег")
                                 }
                             }
@@ -869,10 +1039,12 @@ fun CreateRobotScreen(
                     }
 
                     item(key = "categories") {
-                        FormSection(
-                            title = "Категории",
-                            subtitle = "Выберите до 3 подходящих категорий (необязательно).",
-                        ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            SectionHeader(
+                                title = "Категории",
+                                subtitle = "Выберите до 3 подходящих категорий (необязательно).",
+                            )
+                            Spacer(Modifier.height(8.dp))
                             if (state.categories.isEmpty()) {
                                 Text(
                                     text = "Категории не загрузились — их можно выбрать позже в редакторе.",
@@ -913,10 +1085,12 @@ fun CreateRobotScreen(
                     }
 
                     item(key = "voice_music") {
-                        FormSection(
-                            title = "Голос и фоновая музыка",
-                            subtitle = "Необязательные настройки персонализации.",
-                        ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            SectionHeader(
+                                title = "Голос и фоновая музыка",
+                                subtitle = "Необязательные настройки персонализации.",
+                            )
+                            Spacer(Modifier.height(8.dp))
                             val voiceTitle = state.voices.firstOrNull { it.vo_id.toInt() == form.voiceId }?.vo_name
                                 ?.takeIf { it.isNotBlank() } ?: "Без голоса"
                             val music = state.music.firstOrNull { it.id == form.musicId }
@@ -938,10 +1112,12 @@ fun CreateRobotScreen(
                     }
 
                     item(key = "lorebook") {
-                        FormSection(
-                            title = "Lorebook",
-                            subtitle = "Мировая библия: факты о мире, которые персонаж вспоминает при упоминании ключевых слов.",
-                        ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            SectionHeader(
+                                title = "Lorebook",
+                                subtitle = "Мировая библия: факты о мире, которые персонаж вспоминает при упоминании ключевых слов.",
+                            )
+                            Spacer(Modifier.height(8.dp))
                             if (state.lorebooks.isEmpty()) {
                                 Text(
                                     text = "У вас пока нет lorebook-записей.",
@@ -1032,7 +1208,7 @@ fun CreateRobotScreen(
                                 onClick = {
                                     lorebookEditor = LorebookEditorRequest(id = 0, title = "", description = "", entries = emptyList())
                                 },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(18.dp),
                             ) {
                                 Icon(Icons.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
@@ -1042,10 +1218,12 @@ fun CreateRobotScreen(
                     }
 
                     item(key = "moments") {
-                        FormSection(
-                            title = "Моменты (сцены)",
-                            subtitle = "Изображения, которые персонаж показывает в чате, когда срабатывает условие. Загрузите картинку и опишите, когда её показывать.",
-                        ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            SectionHeader(
+                                title = "Моменты (сцены)",
+                                subtitle = "Изображения, которые персонаж показывает в чате, когда срабатывает условие.",
+                            )
+                            Spacer(Modifier.height(10.dp))
                             form.moments.forEachIndexed { index, moment ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -1055,27 +1233,39 @@ fun CreateRobotScreen(
                                         model = moment.imageUrl,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(58.dp)
-                                            .clip(RoundedCornerShape(12.dp)),
+                                        modifier = Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)),
                                     )
-                                    Spacer(Modifier.width(8.dp))
-                                    OutlinedTextField(
-                                        value = moment.triggerDesc,
-                                        onValueChange = { v ->
-                                            val list = form.moments.toMutableList()
-                                            list[index] = moment.copy(triggerDesc = v)
-                                            form = form.copy(moments = list)
-                                        },
+                                    Spacer(Modifier.width(10.dp))
+                                    Surface(
+                                        onClick = { momentTriggerEditor = index },
                                         modifier = Modifier.weight(1f),
-                                        label = { Text("Когда показывать") },
-                                        placeholder = { Text("Когда пользователь радуется") },
-                                        maxLines = 3,
-                                        shape = RoundedCornerShape(14.dp),
-                                    )
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ) {
+                                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                            Text(
+                                                text = "Когда показывать",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = moment.triggerDesc.ifBlank { "Нажмите, чтобы описать условие" },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = if (moment.triggerDesc.isBlank()) {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                     IconButton(
                                         onClick = {
                                             form = form.copy(moments = form.moments.filterIndexed { i, _ -> i != index })
+                                            if (momentTriggerEditor == index) momentTriggerEditor = null
                                         },
                                     ) {
                                         Icon(Icons.Rounded.Delete, contentDescription = "Удалить момент", tint = MaterialTheme.colorScheme.error)
@@ -1089,7 +1279,7 @@ fun CreateRobotScreen(
                                     )
                                 },
                                 enabled = !state.uploadingMoment && form.moments.size < 10,
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(18.dp),
                             ) {
                                 if (state.uploadingMoment) {
                                     LoadingIndicator(modifier = Modifier.size(16.dp))
@@ -1105,15 +1295,16 @@ fun CreateRobotScreen(
                     }
 
                     item(key = "guide") {
-                        FormSection(
-                            title = "Руководство по использованию",
-                            subtitle = "Необязательно. Публичная подсказка для тех, кто будет общаться с персонажем.",
-                        ) {
+                        Column(Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("Добавить руководство", style = MaterialTheme.typography.bodyLarge)
                                     Text(
-                                        "Показывается в профиле персонажа",
+                                        text = "Руководство по использованию",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "Публичная подсказка для тех, кто будет общаться с персонажем",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -1125,24 +1316,22 @@ fun CreateRobotScreen(
                             }
                             if (form.guideEnabled) {
                                 Spacer(Modifier.height(8.dp))
-                                OutlinedTextField(
-                                    value = form.guide,
-                                    onValueChange = { form = form.copy(guide = it) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    placeholder = { Text("Как общаться с персонажем, какие темы ему нравятся…") },
-                                    minLines = 3,
-                                    maxLines = 8,
-                                    shape = RoundedCornerShape(16.dp),
+                                EditorPreviewCard(
+                                    text = form.guide,
+                                    placeholder = "Нажмите, чтобы написать руководство…",
+                                    onClick = { guideEditor = true },
                                 )
                             }
                         }
                     }
 
                     item(key = "visibility") {
-                        FormSection(
-                            title = "Настройки видимости",
-                            subtitle = "Кто сможет видеть персонажа и его промпт.",
-                        ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            SectionHeader(
+                                title = "Настройки видимости",
+                                subtitle = "Кто сможет видеть персонажа и его промпт.",
+                            )
+                            Spacer(Modifier.height(8.dp))
                             val options = listOf(1 to "Публичный", 0 to "Приватный")
                             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                                 options.forEachIndexed { index, (value, label) ->
@@ -1161,6 +1350,7 @@ fun CreateRobotScreen(
                                 else "Персонаж будет виден только вам.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
                             )
                             Spacer(Modifier.height(10.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1191,6 +1381,142 @@ fun CreateRobotScreen(
                 }
             }
         }
+    }
+
+    if (showImagePreview) {
+        val previewModel = form.backgroundImage?.takeIf { it.isNotBlank() } ?: form.avatar.takeIf { it.isNotBlank() }
+        AlertDialog(
+            onDismissRequest = { showImagePreview = false },
+            confirmButton = { TextButton(onClick = { showImagePreview = false }) { Text("Закрыть") } },
+            title = { Text("Предпросмотр") },
+            text = {
+                if (!previewModel.isNullOrBlank()) {
+                    AsyncImage(
+                        model = previewModel,
+                        contentDescription = "Предпросмотр",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 480.dp)
+                            .clip(RoundedCornerShape(18.dp)),
+                    )
+                } else {
+                    Text("Изображение не выбрано")
+                }
+            },
+        )
+    }
+
+    if (showBackgroundSheet) {
+        BackgroundSheet(
+            value = form.backgroundImage.orEmpty(),
+            uploading = state.uploadingBackground,
+            onValueChange = { value ->
+                form = form.copy(backgroundImage = value.trim().takeIf { it.isNotEmpty() })
+            },
+            onPick = {
+                backgroundPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            },
+            onDismiss = { showBackgroundSheet = false },
+        )
+    }
+
+    memoryEditor?.let { request ->
+        MemoryCardEditorSheet(
+            request = request,
+            onDismiss = { memoryEditor = null },
+            onSave = { key, value ->
+                val list = form.attributes.toMutableList()
+                if (request.index != null && request.index in list.indices) {
+                    list[request.index] = RobotAttribute(key, value)
+                } else {
+                    list.add(RobotAttribute(key, value))
+                }
+                form = form.copy(attributes = list)
+                memoryEditor = null
+            },
+            onDelete = if (request.index != null) {
+                {
+                    val list = form.attributes.toMutableList()
+                    if (request.index in list.indices) list.removeAt(request.index)
+                    form = form.copy(attributes = list)
+                    memoryEditor = null
+                }
+            } else null,
+        )
+    }
+
+    if (showSortMemory) {
+        MemorySortDialog(
+            items = form.attributes,
+            onMove = { from, to ->
+                if (from in form.attributes.indices && to in form.attributes.indices) {
+                    val list = form.attributes.toMutableList()
+                    val item = list.removeAt(from)
+                    list.add(to, item)
+                    form = form.copy(attributes = list)
+                }
+            },
+            onDismiss = { showSortMemory = false },
+        )
+    }
+
+    if (promptEditor) {
+        TextEditorSheet(
+            title = "Промпт",
+            helper = "Опишите характер, правила поведения и примеры диалогов. Кнопки внизу вставляют {{user}} и {{char}}.",
+            initialValue = form.conversations,
+            placeholder = "{{char}}: *улыбается* Привет!\n{{user}}: Привет!\n{{char}}: Как твои дела?",
+            maxLength = 4000,
+            minLines = 7,
+            showTokens = true,
+            onDismiss = { promptEditor = false },
+            onConfirm = {
+                form = form.copy(conversations = it)
+                promptEditor = false
+            },
+        )
+    }
+
+    if (guideEditor) {
+        TextEditorSheet(
+            title = "Руководство по использованию",
+            helper = "Эта информация будет публично доступна при любых обстоятельствах.",
+            initialValue = form.guide,
+            placeholder = "Как общаться с персонажем, какие темы ему нравятся…",
+            maxLength = 1000,
+            minLines = 4,
+            showTokens = true,
+            onDismiss = { guideEditor = false },
+            onConfirm = {
+                form = form.copy(guide = it)
+                guideEditor = false
+            },
+        )
+    }
+
+    val momentIndex = momentTriggerEditor
+    if (momentIndex != null && momentIndex in form.moments.indices) {
+        TextEditorSheet(
+            title = "Когда показывать",
+            helper = "Опишите ситуацию, в которой персонаж покажет этот момент.",
+            initialValue = form.moments[momentIndex].triggerDesc,
+            placeholder = "Например: когда пользователь делится хорошей новостью или делает комплимент",
+            maxLength = 300,
+            minLines = 4,
+            showTokens = true,
+            onDismiss = { momentTriggerEditor = null },
+            onConfirm = { value ->
+                val list = form.moments.toMutableList()
+                if (momentIndex in list.indices) {
+                    list[momentIndex] = list[momentIndex].copy(triggerDesc = value)
+                }
+                form = form.copy(moments = list)
+                momentTriggerEditor = null
+            },
+        )
     }
 
     if (showVoicePicker) {
@@ -1247,10 +1573,7 @@ fun CreateRobotScreen(
                         form = form.copy(lorebookIds = form.lorebookIds + item.id)
                     }
                     lorebookEditor = null
-                    scope.launch {
-                        snackbar.currentSnackbarData?.dismiss()
-                        snackbar.showSnackbar("Lorebook сохранён")
-                    }
+                    showMessage("Lorebook сохранён")
                 }
             },
         )
@@ -1260,18 +1583,22 @@ fun CreateRobotScreen(
 // ---------------------------------------------------------------- building blocks
 
 @Composable
-private fun FormSection(
+private fun SectionHeader(
     title: String,
     subtitle: String? = null,
-    content: @Composable ColumnScope.() -> Unit,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
             if (!subtitle.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -1280,8 +1607,503 @@ private fun FormSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.height(12.dp))
-            content()
+        }
+        trailing?.invoke()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExpressiveField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    maxLength: Int = 0,
+    singleLine: Boolean = false,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 12,
+    showCounter: Boolean = maxLength > 0,
+    showTokens: Boolean = false,
+    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+) {
+    val colors = MaterialTheme.colorScheme
+    var fieldValue by remember {
+        mutableStateOf(TextFieldValue(value, TextRange(value.length)))
+    }
+    LaunchedEffect(value) {
+        if (value != fieldValue.text) {
+            fieldValue = TextFieldValue(value, TextRange(value.length))
+        }
+    }
+
+    fun insertToken(token: String) {
+        val text = fieldValue.text
+        val start = fieldValue.selection.start.coerceIn(0, text.length)
+        val end = fieldValue.selection.end.coerceIn(0, text.length)
+        val from = minOf(start, end)
+        val to = maxOf(start, end)
+        val updated = text.replaceRange(from, to, token)
+        if (maxLength > 0 && updated.length > maxLength) return
+        val cursor = from + token.length
+        fieldValue = TextFieldValue(updated, TextRange(cursor))
+        onValueChange(updated)
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surfaceContainerHigh,
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            BasicTextField(
+                value = fieldValue,
+                onValueChange = { updated ->
+                    if (maxLength <= 0 || updated.text.length <= maxLength || updated.text.length < fieldValue.text.length) {
+                        fieldValue = updated
+                        if (updated.text != value) onValueChange(updated.text)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = textStyle.copy(color = colors.onSurface),
+                cursorBrush = SolidColor(colors.primary),
+                singleLine = singleLine,
+                minLines = if (singleLine) 1 else minLines,
+                maxLines = if (singleLine) 1 else maxLines,
+                decorationBox = { innerTextField ->
+                    Box(Modifier.fillMaxWidth()) {
+                        if (fieldValue.text.isEmpty() && placeholder.isNotBlank()) {
+                            Text(
+                                text = placeholder,
+                                style = textStyle,
+                                color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
+            )
+            if (showCounter && maxLength > 0) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${value.length}/$maxLength",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.End),
+                )
+            }
+            if (showTokens) {
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.45f))
+                Spacer(Modifier.height(4.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
+                    TokenInsertButton(label = "{{пользователь}}") { insertToken("{{user}}") }
+                    TokenInsertButton(label = "{{персонаж}}") { insertToken("{{char}}") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TokenInsertButton(label: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.AddCircleOutline,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun GradientActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    val active = enabled && !loading
+    val brush = if (active) {
+        Brush.horizontalGradient(listOf(Color(0xFF4C8DFF), Color(0xFF8B5CF6)))
+    } else {
+        Brush.horizontalGradient(listOf(colors.surfaceContainerHighest, colors.surfaceContainerHigh))
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .background(brush)
+            .clickable(enabled = active, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (loading) {
+            LoadingIndicator(
+                modifier = Modifier.size(22.dp),
+                color = if (enabled) Color.White else colors.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(10.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) Color.White else colors.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun EditorPreviewCard(
+    text: String,
+    placeholder: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surfaceContainerHigh,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = text.ifBlank { placeholder },
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (text.isBlank()) colors.onSurfaceVariant.copy(alpha = 0.72f) else colors.onSurface,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = "Редактировать",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------- sheets
+
+@Composable
+private fun BackgroundSheet(
+    value: String,
+    uploading: Boolean,
+    onValueChange: (String) -> Unit,
+    onPick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 22.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Фон персонажа",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Вертикальное изображение 9:16. Показывается в профиле персонажа и в чате.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(14.dp))
+            if (value.isNotBlank()) {
+                AsyncImage(
+                    model = value,
+                    contentDescription = "Фон персонажа",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp)
+                        .clip(RoundedCornerShape(20.dp)),
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+            OutlinedButton(
+                onClick = onPick,
+                enabled = !uploading,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                if (uploading) {
+                    LoadingIndicator(modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Загрузка…")
+                } else {
+                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Загрузить изображение")
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            ExpressiveField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "Ссылка на изображение https://…",
+                singleLine = true,
+                maxLength = 1000,
+                showCounter = false,
+            )
+            if (value.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = { onValueChange("") }) {
+                    Text("Убрать фон", color = MaterialTheme.colorScheme.error)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            GradientActionButton(
+                text = "Готово",
+                onClick = onDismiss,
+                enabled = !uploading,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MemoryCardEditorSheet(
+    request: MemoryCardEditorRequest,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    var key by remember { mutableStateOf(request.key) }
+    var value by remember { mutableStateOf(request.value) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 22.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Карточка памяти",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onDelete != null) {
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "Удалить карточку памяти",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            ExpressiveField(
+                value = key,
+                onValueChange = { key = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "Заголовок или метка, например, Личность",
+                singleLine = true,
+                maxLength = 50,
+                showCounter = false,
+            )
+            Spacer(Modifier.height(10.dp))
+            ExpressiveField(
+                value = value,
+                onValueChange = { value = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "Содержание или история\nнапример, Внешний вид: добрый/интроверт,\nсложная психика",
+                maxLength = 2000,
+                minLines = 6,
+                maxLines = 12,
+                showCounter = true,
+                showTokens = true,
+            )
+            Spacer(Modifier.height(16.dp))
+            GradientActionButton(
+                text = "Подтвердить",
+                onClick = { onSave(key.trim(), value.trim()) },
+                enabled = key.isNotBlank() && value.isNotBlank(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MemorySortDialog(
+    items: List<RobotAttribute>,
+    onMove: (Int, Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Сортировать карточки") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                items.forEachIndexed { index, attr ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = attr.key.ifBlank { "Без названия" },
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (attr.value.isNotBlank()) {
+                                Text(
+                                    text = attr.value,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onMove(index, index - 1) },
+                            enabled = index > 0,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Выше")
+                        }
+                        IconButton(
+                            onClick = { onMove(index, index + 1) },
+                            enabled = index < items.lastIndex,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Ниже")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
+    )
+}
+
+@Composable
+private fun TextEditorSheet(
+    title: String,
+    initialValue: String,
+    placeholder: String,
+    maxLength: Int,
+    helper: String? = null,
+    showTokens: Boolean = true,
+    minLines: Int = 5,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var value by remember { mutableStateOf(initialValue) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 22.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                }
+            }
+            if (!helper.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = helper,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            ExpressiveField(
+                value = value,
+                onValueChange = { value = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = placeholder,
+                maxLength = maxLength,
+                minLines = minLines,
+                maxLines = 12,
+                showCounter = true,
+                showTokens = showTokens,
+            )
+            Spacer(Modifier.height(16.dp))
+            GradientActionButton(
+                text = "Подтвердить",
+                onClick = { onConfirm(value.trim()) },
+            )
         }
     }
 }
@@ -1321,10 +2143,10 @@ private fun PickerFieldRow(label: String, value: String, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
@@ -1420,44 +2242,69 @@ private fun LorebookEditorDialog(
     onDismiss: () -> Unit,
     onSave: (String, String, List<LorebookEntry>) -> Unit,
 ) {
-    var title by remember(request) { mutableStateOf(request.title) }
-    var description by remember(request) { mutableStateOf(request.description) }
-    var entries by remember(request) { mutableStateOf(request.entries) }
+    var title by remember { mutableStateOf(request.title) }
+    var description by remember { mutableStateOf(request.description) }
+    var entries by remember { mutableStateOf(request.entries) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text(if (request.id > 0) "Редактирование lorebook" else "Новый lorebook") },
-        text = {
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.92f)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (request.id > 0) "Редактирование lorebook" else "Новый lorebook",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss, enabled = !saving) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             Column(
                 modifier = Modifier
-                    .heightIn(max = 480.dp)
+                    .weight(1f)
                     .verticalScroll(rememberScrollState()),
             ) {
-                OutlinedTextField(
+                ExpressiveField(
                     value = title,
                     onValueChange = { if (it.length <= 80) title = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Название") },
+                    placeholder = "Название",
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    maxLength = 80,
+                    showCounter = true,
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                ExpressiveField(
                     value = description,
                     onValueChange = { description = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Описание (необязательно)") },
-                    maxLines = 3,
-                    shape = RoundedCornerShape(14.dp),
+                    placeholder = "Описание (необязательно)",
+                    maxLength = 500,
+                    minLines = 2,
+                    maxLines = 4,
+                    showCounter = true,
                 )
                 Spacer(Modifier.height(12.dp))
                 entries.forEachIndexed { index, entry ->
                     Surface(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
-                        Column(Modifier.padding(10.dp)) {
+                        Column(Modifier.padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = "Запись ${index + 1}",
@@ -1479,7 +2326,8 @@ private fun LorebookEditorDialog(
                                     )
                                 }
                             }
-                            OutlinedTextField(
+                            Spacer(Modifier.height(4.dp))
+                            ExpressiveField(
                                 value = entry.title,
                                 onValueChange = { v ->
                                     val list = entries.toMutableList()
@@ -1487,12 +2335,13 @@ private fun LorebookEditorDialog(
                                     entries = list
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Заголовок") },
+                                placeholder = "Заголовок",
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                                maxLength = 80,
+                                showCounter = false,
                             )
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedTextField(
+                            Spacer(Modifier.height(8.dp))
+                            ExpressiveField(
                                 value = entry.keywords,
                                 onValueChange = { v ->
                                     val list = entries.toMutableList()
@@ -1500,12 +2349,13 @@ private fun LorebookEditorDialog(
                                     entries = list
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Ключевые слова (через запятую)") },
+                                placeholder = "Ключевые слова (через запятую)",
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                                maxLength = 300,
+                                showCounter = false,
                             )
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedTextField(
+                            Spacer(Modifier.height(8.dp))
+                            ExpressiveField(
                                 value = entry.content,
                                 onValueChange = { v ->
                                     val list = entries.toMutableList()
@@ -1513,10 +2363,12 @@ private fun LorebookEditorDialog(
                                     entries = list
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Содержимое") },
-                                minLines = 2,
-                                maxLines = 6,
-                                shape = RoundedCornerShape(12.dp),
+                                placeholder = "Содержимое",
+                                maxLength = 2000,
+                                minLines = 3,
+                                maxLines = 8,
+                                showCounter = true,
+                                showTokens = true,
                             )
                         }
                     }
@@ -1529,10 +2381,11 @@ private fun LorebookEditorDialog(
                     Spacer(Modifier.width(6.dp))
                     Text("Добавить запись")
                 }
+                Spacer(Modifier.height(10.dp))
             }
-        },
-        confirmButton = {
-            TextButton(
+            Spacer(Modifier.height(10.dp))
+            GradientActionButton(
+                text = if (saving) "Сохраняю…" else "Сохранить",
                 onClick = {
                     val cleaned = entries
                         .filter { it.title.isNotBlank() || it.content.isNotBlank() }
@@ -1551,16 +2404,9 @@ private fun LorebookEditorDialog(
                     onSave(title.trim(), description.trim(), cleaned)
                 },
                 enabled = title.isNotBlank() && !saving,
-            ) {
-                if (saving) {
-                    LoadingIndicator(modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text("Сохранить")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving) { Text("Отмена") }
-        },
-    )
+                loading = saving,
+            )
+            Spacer(Modifier.height(16.dp))
+        }
+    }
 }
