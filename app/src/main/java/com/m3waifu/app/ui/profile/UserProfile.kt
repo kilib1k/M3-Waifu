@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Person
@@ -73,6 +74,7 @@ import com.m3waifu.app.data.HiWaifuRepository
 import com.m3waifu.app.data.RobotCard
 import com.m3waifu.app.data.UserCommentItem
 import com.m3waifu.app.data.UserProfileInfo
+import com.m3waifu.app.ui.AppViewModel
 import com.m3waifu.app.ui.components.Avatar
 import com.m3waifu.app.ui.components.LoadingBox
 import com.m3waifu.app.ui.components.MessageState
@@ -1005,6 +1007,7 @@ class UserProfileViewModel(
 fun UserProfileScreen(
     userId: Long,
     currentUserId: Long,
+    appVm: AppViewModel,
     onBack: () -> Unit,
     onOpenRobot: (Long) -> Unit,
     onOpenProfile: (Long) -> Unit,
@@ -1013,11 +1016,13 @@ fun UserProfileScreen(
         UserProfileViewModel(it.repo, userId)
     }
     val state by vm.state.collectAsStateWithLifecycle()
+    val appProfile by appVm.profile.collectAsStateWithLifecycle()
     val colors = MaterialTheme.colorScheme
     val snackbar = remember { SnackbarHostState() }
     val isSelf = userId > 0L && userId == currentUserId
     var followSheet by remember { mutableStateOf<FollowListKind?>(null) }
     var commentsSheet by remember { mutableStateOf(false) }
+    var editSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.message) {
         val msg = state.message
@@ -1142,7 +1147,21 @@ fun UserProfileScreen(
                                         bio = info.author_note,
                                         stats = stats,
                                         action = if (isSelf) {
-                                            null
+                                            {
+                                                OutlinedButton(
+                                                    onClick = { editSheet = true },
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Edit,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text("Редактировать профиль")
+                                                }
+                                            }
                                         } else {
                                             {
                                                 FollowToggleButton(
@@ -1295,6 +1314,19 @@ fun UserProfileScreen(
             onOpenRobot = { robotId ->
                 commentsSheet = false
                 onOpenRobot(robotId)
+            },
+        )
+    }
+
+    val editProfile = appProfile
+    if (editSheet && isSelf && editProfile != null) {
+        ProfileEditSheet(
+            profile = editProfile,
+            onDismiss = { editSheet = false },
+            onSaved = { updated ->
+                appVm.onProfileEdited(updated)
+                vm.refresh()
+                editSheet = false
             },
         )
     }

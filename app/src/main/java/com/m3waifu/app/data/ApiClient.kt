@@ -418,7 +418,7 @@ class ApiClient(private val store: SessionStore) {
                 AuthHeaders(authorization = loginToken),
                 mapOf("device_id" to deviceId),
             )
-            val token = r.data?.obj?.get("token").asString()
+            val token = adapterTokenOf(r.data)
             if (r.status == 200 && !token.isNullOrBlank()) {
                 store.updateAdapterToken(token)
                 return true
@@ -431,7 +431,7 @@ class ApiClient(private val store: SessionStore) {
             mapOf("authorization" to JsonPrimitive(loginToken)),
             AuthHeaders(authorization = loginToken),
         )
-        val token = adapter.data?.obj?.get("token").asString()
+        val token = adapterTokenOf(adapter.data)
         if (adapter.status == 200 && !token.isNullOrBlank()) {
             store.updateAdapterToken(token)
             return true
@@ -441,3 +441,17 @@ class ApiClient(private val store: SessionStore) {
 }
 
 internal fun String.lowerNoLocale(): String = lowercase(Locale.ROOT)
+
+/**
+ * The gateway returns tokens in `data.token` (web/app adapter login and retoken); some legacy
+ * endpoints wrap payloads in `data.obj`. Accept both shapes.
+ */
+internal fun adapterTokenOf(data: JsonElement?): String? {
+    val obj = data as? JsonObject ?: return null
+    return obj["token"].asString() ?: (obj["obj"] as? JsonObject)?.get("token").asString()
+}
+
+internal fun payloadObjectOf(data: JsonElement?): JsonObject? {
+    val obj = data as? JsonObject ?: return null
+    return (obj["obj"] as? JsonObject) ?: obj
+}

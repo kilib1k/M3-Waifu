@@ -110,6 +110,7 @@ class AppViewModel(
                 val updated = _profile.value?.copy(
                     name = p.name,
                     avatar = p.avatar,
+                    gender = p.gender,
                     author_note = p.author_note,
                     email = p.email,
                     vip = p.vip,
@@ -132,6 +133,35 @@ class AppViewModel(
                         ?: CoinBalance(energy_coin = p.coin, start_coin = p.star_coin)
                 }
             }
+        }
+    }
+
+    /** Applies a profile returned by [HiWaifuRepository.updateProfile] to the app-wide state. */
+    fun onProfileEdited(p: UserProfile) {
+        val updated = _profile.value?.copy(
+            name = p.name,
+            avatar = p.avatar,
+            gender = p.gender,
+            author_note = p.author_note,
+            coin = p.coin,
+            star_coin = p.star_coin,
+            nsfw = p.nsfw,
+            email = p.email,
+            vip = p.vip,
+            ad_free = p.ad_free,
+            is_bind_email = p.is_bind_email,
+            login_type = p.login_type,
+            reg_time = p.reg_time,
+            lang_code = p.lang_code,
+            is_translate = p.is_translate,
+            is_robot_translation = p.is_robot_translation,
+            character_translation = p.character_translation,
+        ) ?: p
+        _profile.value = updated
+        saveProfile(updated)
+        _coins.update { c ->
+            c?.copy(energy_coin = p.coin, start_coin = p.star_coin)
+                ?: CoinBalance(energy_coin = p.coin, start_coin = p.star_coin)
         }
     }
 

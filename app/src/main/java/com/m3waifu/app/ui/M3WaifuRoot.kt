@@ -103,6 +103,7 @@ fun M3WaifuRoot(container: AppContainer) {
                         UserProfileScreen(
                             userId = userId,
                             currentUserId = currentUserId,
+                            appVm = appVm,
                             onBack = { navController.popBackStack() },
                             onOpenRobot = { robotId ->
                                 if (robotId > 0L) navController.navigate("robot/$robotId")

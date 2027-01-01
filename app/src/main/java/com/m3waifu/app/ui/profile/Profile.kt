@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
@@ -27,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -157,6 +159,7 @@ fun ProfileScreen(
     val coins by appVm.coins.collectAsStateWithLifecycle()
     var followSheet by remember { mutableStateOf<FollowListKind?>(null) }
     var commentsSheet by remember { mutableStateOf(false) }
+    var editSheet by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
 
     val botsVm: ProfileBotsViewModel = rememberContainerVm(key = "profile_bots") { ProfileBotsViewModel(it.repo) }
@@ -245,6 +248,19 @@ fun ProfileScreen(
                     appVm.refreshCoins()
                     botsVm.refresh()
                     overviewVm.refresh()
+                },
+                action = profile?.let {
+                    {
+                        OutlinedButton(
+                            onClick = { editSheet = true },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Редактировать профиль")
+                        }
+                    }
                 },
             )
 
@@ -420,6 +436,19 @@ fun ProfileScreen(
             onOpenRobot = { robotId ->
                 commentsSheet = false
                 if (robotId > 0L) onOpenRobot(robotId)
+            },
+        )
+    }
+
+    val editProfile = profile
+    if (editSheet && editProfile != null) {
+        ProfileEditSheet(
+            profile = editProfile,
+            onDismiss = { editSheet = false },
+            onSaved = { updated ->
+                appVm.onProfileEdited(updated)
+                overviewVm.refresh()
+                editSheet = false
             },
         )
     }

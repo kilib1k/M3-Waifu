@@ -1614,7 +1614,7 @@ private fun SectionHeader(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ExpressiveField(
+internal fun ExpressiveField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -1735,7 +1735,7 @@ private fun TokenInsertButton(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun GradientActionButton(
+internal fun GradientActionButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,

@@ -77,7 +77,7 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
                 mapOf("login_type" to JsonPrimitive("guest"), "open_id" to JsonPrimitive(openId)),
             )
         }
-        val obj = resp.data?.obj
+        val obj = payloadObjectOf(resp.data)
         if (!resp.isSuccess || obj == null) {
             throw ApiException(resp.status, errorText(resp, authFailed = true))
         }
@@ -103,7 +103,7 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
             ),
             null,
         )
-        val obj = resp.data?.obj
+        val obj = payloadObjectOf(resp.data)
         if (!resp.isSuccess || obj == null) throw ApiException(resp.status, errorText(resp))
         val token = obj["token"].asString().orEmpty()
         val uid = obj["user_id"].asLong() ?: 0L
@@ -141,7 +141,7 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
             mapOf("authorization" to JsonPrimitive(loginToken)),
             AuthHeaders(authorization = loginToken),
         )
-        val t = r.data?.obj?.get("token").asString()
+        val t = adapterTokenOf(r.data)
         if (r.status == 200 && !t.isNullOrBlank()) return t
         throw ApiException(r.status, errorText(r, authFailed = true))
     }
@@ -170,6 +170,77 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
             if (resp.isAuthError) _authExpired.tryEmit(Unit)
             throw ApiException(resp.status, errorText(resp))
         }
+    }
+
+    /**
+     * Updates the current user's own profile.
+     *
+     * - `name`, `gender` (1 — male, 2 — female, 3 — non-binary) and `avatar` are saved through the
+     *   legacy `/Api/User/update` endpoint. It requires a non-empty `name` and `user_id`.
+     * - `avatar` must be the temporary URL returned by [uploadImage] with `dir = "user_avatar"`;
+     *   the server converts it to the final `/uploads/Api/user_avatar/...webp` URL.
+     * - the bio (`author_note`) is stored separately by `/Api/Follower/author_note`.
+     *
+     * Returns the refreshed profile with the final avatar URL and all server-side fields.
+     */
+    suspend fun updateProfile(
+        name: String,
+        gender: Int? = null,
+        avatar: String? = null,
+        authorNote: String? = null,
+    ): UserProfile {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) throw ApiException(411, "Имя не может быть пустым")
+        val previousAvatar = runCatching {
+            api.json.decodeFromString(UserProfile.serializer(), store.userJson.orEmpty()).avatar
+        }.getOrDefault("")
+        val payload = LinkedHashMap<String, JsonElement>()
+        payload["user_id"] = JsonPrimitive(store.uid)
+        payload["name"] = JsonPrimitive(cleanName)
+        if (gender != null) payload["gender"] = JsonPrimitive(gender)
+        if (!avatar.isNullOrBlank()) payload["avatar"] = JsonPrimitive(avatar)
+        val resp = api.legacy("/Api/User/update", payload)
+        if (!resp.isSuccess) {
+            if (resp.isAuthError) _authExpired.tryEmit(Unit)
+            throw ApiException(resp.status, errorText(resp))
+        }
+        val updated = (resp.data as? JsonObject)?.let { obj ->
+            runCatching {
+                api.json.decodeFromJsonElement(UserProfile.serializer(), obj)
+                    .copy(user_id = store.uid, token = "")
+            }.getOrNull()
+        }
+        if (authorNote != null) {
+            val noteResp = api.legacy(
+                "/Api/Follower/author_note",
+                mapOf("author_note" to JsonPrimitive(authorNote)),
+            )
+            if (!noteResp.isSuccess) {
+                if (noteResp.isAuthError) _authExpired.tryEmit(Unit)
+                throw ApiException(noteResp.status, errorText(noteResp))
+            }
+        }
+        val refreshed = runCatching { refreshProfile() }.getOrNull()
+        val base = refreshed ?: updated ?: runCatching {
+            api.json.decodeFromString(UserProfile.serializer(), store.userJson.orEmpty())
+        }.getOrNull() ?: throw ApiException(500, "Профиль сохранён, но не удалось загрузить его данные")
+        // `/Api/User/detail` may briefly return the cached previous avatar right after an update:
+        // prefer the final URL returned by `/Api/User/update` in that case.
+        val resolvedAvatar = when {
+            avatar.isNullOrBlank() -> updated?.avatar?.ifBlank { base.avatar } ?: base.avatar
+            !updated?.avatar.isNullOrBlank() -> updated.avatar
+            refreshed != null && refreshed.avatar.isNotBlank() && refreshed.avatar != previousAvatar ->
+                refreshed.avatar
+            else -> base.avatar.ifBlank { avatar }
+        }
+        return base.copy(
+            user_id = store.uid,
+            token = "",
+            name = updated?.name?.ifBlank { cleanName } ?: cleanName,
+            gender = gender ?: base.gender,
+            avatar = resolvedAvatar,
+            author_note = authorNote ?: base.author_note,
+        )
     }
 
     // ------------------------------------------------------------ robots
