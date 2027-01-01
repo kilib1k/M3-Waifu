@@ -174,6 +174,29 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
 
     // ------------------------------------------------------------ robots
 
+    /**
+     * The server-composed main feed used by the official Hi Waifu app
+     * (`/client/common/home/app-home`): editor picks, collections, rankings and banners.
+     */
+    suspend fun appHome(): List<HomeSection> {
+        val resp = api.get("/client/common/home/app-home")
+        return decodeOrThrow(resp) { el ->
+            val arr = when (el) {
+                is JsonArray -> el
+                is JsonObject -> (el["list"] ?: el["data"] ?: el["items"]) as? JsonArray ?: JsonArray(emptyList())
+                else -> JsonArray(emptyList())
+            }
+            runCatching {
+                api.json.decodeFromJsonElement(ListSerializer(HomeSection.serializer()), arr)
+            }.getOrElse {
+                // One malformed block must not hide the rest of the feed.
+                arr.mapNotNull { item ->
+                    runCatching { api.json.decodeFromJsonElement(HomeSection.serializer(), item) }.getOrNull()
+                }
+            }
+        }
+    }
+
     suspend fun homeCategories(): List<RobotCard> {
         val resp = api.get("/client/common/recommend/categories")
         return decodeOrThrow(resp) { api.json.decodeFromJsonElement<List<RobotCard>>(it) }
@@ -1047,6 +1070,20 @@ class HiWaifuRepository(val api: ApiClient, val store: SessionStore) {
             liked = (obj?.get("is_upvote").asInt() ?: 0) > 0,
             count = obj?.get("upvote_count").asInt() ?: 0,
         )
+    }
+
+    /**
+     * Asks the server to translate a comment or reply into the account language.
+     * Returns the translated text (the server also stores it as `tr_content`).
+     */
+    suspend fun translateComment(commentId: Long): String {
+        if (commentId <= 0L) throw ApiException(400, "Комментарий ещё не сохранён на сервере")
+        val resp = api.get("/client/robot/comment-translation", mapOf("comment_id" to commentId))
+        return decodeOrThrow(resp) { el ->
+            val text = (el as? JsonObject)?.get("content").asString().orEmpty().trim()
+            if (text.isEmpty()) throw ApiException(resp.status, "Сервер не вернул перевод")
+            text
+        }
     }
 
     /** Deletes the current user's own robot comment or reply. */

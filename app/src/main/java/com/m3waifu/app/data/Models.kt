@@ -107,6 +107,44 @@ data class RobotCard(
             }
 }
 
+/**
+ * One server-composed block of the main feed (`/client/common/home/app-home`).
+ * Banners, activity promos and rankings keep their payload in the nested [node] item.
+ */
+@Serializable
+data class HomeSection(
+    val id: Long = 0,
+    val type: String = "",
+    val content: HomeSectionContent? = null,
+    val platform: Int = 0,
+    val upvote_count: Int = 0,
+    val node: List<HomeSection> = emptyList(),
+) {
+    val resolvedContent: HomeSectionContent?
+        get() = content ?: node.firstNotNullOfOrNull { it.content }
+
+    val robots: List<RobotCard> get() = resolvedContent?.robots.orEmpty()
+
+    val displayTitle: String
+        get() = resolvedContent?.let { c -> c.title.ifBlank { c.in_title } }.orEmpty()
+}
+
+/** Payload of a [HomeSection]: either a robot collection or a promo/banner card. */
+@Serializable
+data class HomeSectionContent(
+    val id: Long = 0,
+    val type: Int = 0,
+    val title: String = "",
+    val description: String = "",
+    val direction: Int = 0,
+    val robots: List<RobotCard> = emptyList(),
+    val image: String = "",
+    val link: String = "",
+    val in_title: String = "",
+    val in_content: String = "",
+    val in_top_image: String = "",
+)
+
 @Serializable
 data class RobotAttribute(
     val key: String = "",

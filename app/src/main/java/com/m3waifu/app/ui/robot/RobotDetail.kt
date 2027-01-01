@@ -176,6 +176,9 @@ data class RobotDetailUiState(
     // ---- liking comments and replies (toggles on/off)
     val commentLiking: Set<Long> = emptySet(),
     val commentLikeError: String? = null,
+    // ---- on-demand translation of comments and replies
+    val commentTranslating: Set<Long> = emptySet(),
+    val commentTranslateError: String? = null,
 )
 
 /** The comment/reply the user is currently answering in the composer. */
@@ -405,6 +408,7 @@ class RobotDetailViewModel(
                 commentSendError = null,
                 commentDeleteError = null,
                 commentLikeError = null,
+                commentTranslateError = null,
             )
         }
     }
@@ -439,6 +443,8 @@ class RobotDetailViewModel(
                 commentSendError = null,
                 commentDeleteError = null,
                 commentLikeError = null,
+                commentTranslating = emptySet(),
+                commentTranslateError = null,
             )
         }
         loadFirstCommentsPage()
@@ -579,6 +585,52 @@ class RobotDetailViewModel(
     fun clearCommentLikeError() {
         if (_state.value.commentLikeError != null) {
             _state.update { it.copy(commentLikeError = null) }
+        }
+    }
+
+    fun clearCommentTranslateError() {
+        if (_state.value.commentTranslateError != null) {
+            _state.update { it.copy(commentTranslateError = null) }
+        }
+    }
+
+    /**
+     * Translates a comment or reply into the account language on demand (the same
+     * endpoint the official app's «Перевести» button uses) and stores the result in
+     * `tr_content` so the card switches to the translated text.
+     */
+    fun translateComment(commentId: Long) {
+        if (commentId <= 0L) return
+        if (commentId in _state.value.commentTranslating) return
+        _state.update {
+            it.copy(
+                commentTranslating = it.commentTranslating + commentId,
+                commentTranslateError = null,
+            )
+        }
+        viewModelScope.launch {
+            runCatching { repo.translateComment(commentId) }
+                .onSuccess { translated ->
+                    val updated = { c: RobotComment ->
+                        if (c.id == commentId) c.copy(tr_content = translated) else c
+                    }
+                    _state.update { cur ->
+                        cur.copy(
+                            commentTranslating = cur.commentTranslating - commentId,
+                            commentTranslateError = null,
+                            comments = cur.comments.map(updated),
+                            replies = cur.replies.mapValues { (_, list) -> list.map(updated) },
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(
+                            commentTranslating = it.commentTranslating - commentId,
+                            commentTranslateError = e.message ?: "Не удалось перевести комментарий",
+                        )
+                    }
+                }
         }
     }
 
@@ -1150,6 +1202,8 @@ fun RobotDetailScreen(
                 vm.toggleCommentLike(commentId, rootCommentId)
             },
             onClearLikeError = { vm.clearCommentLikeError() },
+            onTranslateComment = { vm.translateComment(it) },
+            onClearTranslateError = { vm.clearCommentTranslateError() },
             onStartReply = { rootId, targetId, targetUserId, targetAuthor ->
                 vm.startReply(rootId, targetId, targetUserId, targetAuthor)
             },
@@ -2344,6 +2398,8 @@ private fun CommentsSheet(
     onClearDeleteError: () -> Unit,
     onToggleCommentLike: (commentId: Long, rootCommentId: Long) -> Unit,
     onClearLikeError: () -> Unit,
+    onTranslateComment: (Long) -> Unit,
+    onClearTranslateError: () -> Unit,
     onStartReply: (rootCommentId: Long, targetCommentId: Long, targetUserId: Long, targetAuthor: String) -> Unit,
     onCancelReply: () -> Unit,
     onClearSendError: () -> Unit,
@@ -2468,6 +2524,20 @@ private fun CommentsSheet(
                     TextButton(onClick = onClearLikeError) { Text("Ок") }
                 }
             }
+            if (state.commentTranslateError != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = state.commentTranslateError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onClearTranslateError) { Text("Ок") }
+                }
+            }
             Spacer(Modifier.height(10.dp))
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 when {
@@ -2515,7 +2585,9 @@ private fun CommentsSheet(
                                     currentUserId = currentUserId,
                                     deletingIds = state.commentDeleting,
                                     likingIds = state.commentLiking,
+                                    translatingIds = state.commentTranslating,
                                     onToggleLike = onToggleCommentLike,
+                                    onTranslate = onTranslateComment,
                                     expanded = comment.id in state.expandedReplies,
                                     replies = state.replies[comment.id],
                                     repliesLoadingMore = comment.id in state.repliesLoadingMore,
@@ -2766,7 +2838,9 @@ private fun CommentCard(
     currentUserId: Long,
     deletingIds: Set<Long>,
     likingIds: Set<Long>,
+    translatingIds: Set<Long>,
     onToggleLike: (commentId: Long, rootCommentId: Long) -> Unit,
+    onTranslate: (Long) -> Unit,
     expanded: Boolean,
     replies: List<RobotComment>?,
     repliesLoadingMore: Boolean,
@@ -2824,19 +2898,12 @@ private fun CommentCard(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = comment.displayText.trim(),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurface,
+            CommentTextBlock(
+                comment = comment,
+                translating = comment.id in translatingIds,
+                onTranslate = { onTranslate(comment.id) },
+                compact = false,
             )
-            if (comment.isTranslated) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = translatedLabel(comment.language),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CommentLikeChip(
@@ -2951,7 +3018,9 @@ private fun CommentCard(
                                     isOwn = currentUserId > 0L && reply.user_id == currentUserId,
                                     deleting = reply.id in deletingIds,
                                     liking = reply.id in likingIds,
+                                    translating = reply.id in translatingIds,
                                     onToggleLike = { onToggleLike(reply.id, comment.id) },
+                                    onTranslate = { onTranslate(reply.id) },
                                     onOpenProfile = onOpenProfile,
                                     onReply = { onReplyToReply(reply) },
                                     onDelete = { onDeleteReply(reply) },
@@ -3005,7 +3074,9 @@ private fun ReplyCard(
     isOwn: Boolean,
     deleting: Boolean,
     liking: Boolean,
+    translating: Boolean,
     onToggleLike: () -> Unit,
+    onTranslate: () -> Unit,
     onOpenProfile: (Long) -> Unit,
     onReply: () -> Unit,
     onDelete: () -> Unit,
@@ -3063,19 +3134,12 @@ private fun ReplyCard(
                 )
                 Spacer(Modifier.height(3.dp))
             }
-            Text(
-                text = reply.displayText.trim(),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurface,
+            CommentTextBlock(
+                comment = reply,
+                translating = translating,
+                onTranslate = onTranslate,
+                compact = true,
             )
-            if (reply.isTranslated) {
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = translatedLabel(reply.language),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CommentLikeChip(
@@ -3128,6 +3192,83 @@ private fun commentDateText(comment: RobotComment): String {
     val epoch = comment.createdTimeSeconds
     if (epoch > 0L) return formatShortDateTime(epoch)
     return comment.created_at.trim()
+}
+
+@Composable
+private fun CommentTextBlock(
+    comment: RobotComment,
+    translating: Boolean,
+    onTranslate: () -> Unit,
+    compact: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    var showOriginal by rememberSaveable(comment.id) { mutableStateOf(false) }
+    val translated = comment.isTranslated
+    val shownText = if (translated && showOriginal) comment.content else comment.displayText
+    val hasServerTranslation = !comment.tr_content.isNullOrBlank()
+    val language = comment.language.trim()
+    val canOfferTranslation = !hasServerTranslation && comment.id > 0L &&
+        comment.content.isNotBlank() && !language.equals("ru", ignoreCase = true)
+    Text(
+        text = shownText.trim(),
+        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+        color = colors.onSurface,
+    )
+    when {
+        translated -> Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = translatedLabel(comment.language),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = { showOriginal = !showOriginal },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                modifier = Modifier.height(if (compact) 28.dp else 32.dp),
+            ) {
+                Text(
+                    text = if (showOriginal) "Показать перевод" else "Показать оригинал",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+
+        canOfferTranslation -> Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (translating) {
+                LoadingIndicator(
+                    modifier = Modifier.size(if (compact) 12.dp else 14.dp),
+                    color = colors.primary,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Перевожу…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            } else {
+                TextButton(
+                    onClick = onTranslate,
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                    modifier = Modifier.height(if (compact) 28.dp else 32.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Translate,
+                        contentDescription = null,
+                        modifier = Modifier.size(if (compact) 13.dp else 15.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Перевести", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
 }
 
 private fun translatedLabel(language: String): String {
